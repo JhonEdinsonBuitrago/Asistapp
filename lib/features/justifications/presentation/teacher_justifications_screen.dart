@@ -21,10 +21,13 @@ const _amberFg = Color(0xFFB45309);
 const _amberBg = Color(0xFFFFE8CC);
 
 class TeacherJustificationsScreen extends ConsumerStatefulWidget {
-  const TeacherJustificationsScreen({super.key, this.courseId});
+  const TeacherJustificationsScreen({super.key, this.courseId, this.studentId});
 
-  /// Si se indica, solo se muestran las solicitudes de ese curso.
+  /// Filtra las solicitudes de un curso.
   final String? courseId;
+
+  /// Filtra las solicitudes de un estudiante.
+  final String? studentId;
 
   @override
   ConsumerState<TeacherJustificationsScreen> createState() =>
@@ -33,7 +36,7 @@ class TeacherJustificationsScreen extends ConsumerStatefulWidget {
 
 class _TeacherJustificationsScreenState
     extends ConsumerState<TeacherJustificationsScreen> {
-  int _filter = 0; // 0 pendientes, 1 aprobadas, 2 rechazadas, 3 todas
+  int _filter = 3; // Mostrar todas inicialmente.
 
   void _snack(String text) {
     ScaffoldMessenger.of(context)
@@ -161,9 +164,16 @@ class _TeacherJustificationsScreenState
   }
 
   Widget _content(List<JustificationInfo> all) {
-    final scoped = all
-        .where((j) => widget.courseId == null || j.courseId == widget.courseId)
-        .toList();
+    final scoped = all.where((j) {
+      final matchesCourse =
+          widget.courseId == null || j.courseId == widget.courseId;
+
+      final matchesStudent =
+          widget.studentId == null || j.studentId == widget.studentId;
+
+      return matchesCourse && matchesStudent;
+    }).toList();
+
     final pending = scoped
         .where((j) => j.status == JustificationStatus.pending)
         .length;
@@ -278,8 +288,11 @@ class _TeacherJustificationsScreenState
                   const SizedBox(height: 12),
                   Text(
                     scoped.isEmpty
-                        ? 'Aún no hay solicitudes de justificación.'
+                        ? widget.studentId != null
+                              ? 'Este estudiante no tiene solicitudes de justificación.'
+                              : 'Aún no hay solicitudes de justificación.'
                         : 'No hay solicitudes en esta categoría.',
+
                     textAlign: TextAlign.center,
                     style: const TextStyle(
                       fontSize: 16,

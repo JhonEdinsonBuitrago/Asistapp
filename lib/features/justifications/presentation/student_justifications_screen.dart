@@ -197,10 +197,21 @@ class StudentJustificationsScreen extends ConsumerWidget {
                           ),
                         ),
                       ),
+
                       IconButton(
                         tooltip: 'Actualizar',
-                        onPressed: () =>
-                            ref.invalidate(studentOverviewProvider),
+                        onPressed: () {
+                          ref.invalidate(myJustificationsProvider);
+
+                          for (final course
+                              in overview?.courses ?? <CourseAttendance>[]) {
+                            ref.invalidate(
+                              studentCourseAttendanceProvider(course.course.id),
+                            );
+                          }
+
+                          ref.invalidate(studentOverviewProvider);
+                        },
                         icon: const Icon(Icons.refresh, color: AppColors.navy),
                       ),
                     ],
@@ -254,10 +265,19 @@ class StudentJustificationsScreen extends ConsumerWidget {
 
     return RefreshIndicator(
       onRefresh: () async {
+        // Actualizar las solicitudes de justificación.
+        ref.invalidate(myJustificationsProvider);
+
+        // Renovar las asistencias de los cursos.
+        for (final course in overview.courses) {
+          ref.invalidate(studentCourseAttendanceProvider(course.course.id));
+        }
+
+        // Reconstruir el resumen del estudiante.
         ref.invalidate(studentOverviewProvider);
-        try {
-          await ref.read(studentOverviewProvider.future);
-        } catch (_) {}
+
+        // Ceder un ciclo para procesar la actualización.
+        await Future<void>.delayed(Duration.zero);
       },
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
@@ -685,19 +705,33 @@ class _RequestCard extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 10),
-                  Row(
+
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      Icon(j.category.icon, size: 16, color: AppColors.navy),
-                      const SizedBox(width: 6),
-                      Text(
-                        'Justificación ${j.category.label.toLowerCase()}',
-                        style: const TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.navy,
-                        ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            j.category.icon,
+                            size: 16,
+                            color: AppColors.navy,
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              'Justificación ${j.category.label.toLowerCase()}',
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.navy,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                      const Spacer(),
                       Text(
                         'Enviada ${jAgo(j.createdAt)}',
                         style: const TextStyle(
@@ -707,6 +741,7 @@ class _RequestCard extends StatelessWidget {
                       ),
                     ],
                   ),
+
                   const SizedBox(height: 6),
                   Text(
                     j.description,

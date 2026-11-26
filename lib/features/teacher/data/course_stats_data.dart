@@ -3,7 +3,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../attendance/data/attendance_repository.dart';
 import 'course_repository.dart';
 import 'enrollment_repository.dart';
-import 'teacher_course_detail_data.dart';
+import 'attendance_calculator.dart';
+import '../../justifications/data/justification_data.dart';
+
+//import 'teacher_course_detail_data.dart';
 
 enum StatsRisk { exceeded, limit, watch, early, regular, optimal }
 
@@ -25,6 +28,10 @@ class StatsStudent {
     required this.held,
     required this.maxAbsences,
     this.pendingJustifications = 0,
+    this.justifiedAbsences = 0,
+    this.pendingRecords = 0,
+    this.attended = 0,
+    this.totalSessions = 0,
   });
 
   final String id;
@@ -37,7 +44,32 @@ class StatsStudent {
   final int maxAbsences;
   final int pendingJustifications;
 
-  double get faultPercent => held == 0 ? 0 : absences * 100 / held;
+  /// Inasistencias justificadas y aprobadas.
+  final int justifiedAbsences;
+
+  /// Registros pendientes de validación.
+  final int pendingRecords;
+
+  /// Asistencias confirmadas.
+  final int attended;
+
+  /// Total de sesiones utilizadas para el límite académico.
+  final int totalSessions;
+
+  /// Porcentaje de faltas respecto al total del curso.
+  double get faultPercent =>
+      totalSessions == 0 ? 0 : absences * 100 / totalSessions;
+
+  /// Porcentaje real de asistencia.
+  double get attendancePercent => held == 0 ? 0 : attended * 100 / held;
+
+  /// Porcentaje de faltas sobre las clases realizadas.
+  double get currentFaultPercent => held == 0 ? 0 : absences * 100 / held;
+
+  /// Porcentaje del límite de faltas consumido.
+  double get limitUsedPercent => maxAbsences == 0
+      ? (absences > 0 ? 100.0 : 0.0)
+      : absences * 100 / maxAbsences;
 
   /// Riesgo según las faltas que le quedan antes del límite.
   StatsRisk get risk {
@@ -95,6 +127,7 @@ class CourseStatsVm {
     this.section,
     this.rate,
     this.facultyDelta,
+    this.pendingMarks = 0,
   });
 
   final String id;
@@ -114,6 +147,9 @@ class CourseStatsVm {
   final int attendedMarks;
   final int justified;
   final int unjustified;
+
+  /// Registros pendientes de validación o revisión.
+  final int pendingMarks;
 
   /// Tasa general de asistencia (%), o null si aún no hay datos.
   final double? rate;
@@ -151,51 +187,94 @@ CourseStatsVm buildRealStats({
   required List<EnrolledStudent> enrolled,
   required List<SessionAttendance> sessions,
   required DateTime now,
-  int justifiedMarks = 0,
+  List<JustificationInfo> justifications = const [],
 }) {
-  final held = sessions.length;
+  // Solamente se contabilizan las sesiones finalizadas.
+  final closedSessions = sessions.where((s) => s.isClosed).toList();
+
+  // Utilizamos la misma calculadora del detalle del curso.
+  final summary = calculateCourseAttendance(
+    courseId: course.id,
+    studentIds: enrolled.map((e) => e.id),
+    sessions: closedSessions,
+    justifications: justifications,
+  );
+
+  final held = summary.held;
+
+  // Total de sesiones de referencia.
+  final effectiveTotal = course.referenceSessions(held);
+
+  // Máximo de faltas permitidas.
+  final maxAbsences = course.effectiveMaxAbsences(held);
   final ids = {for (final e in enrolled) e.id};
 
-  var attendedMarks = 0;
+  final summariesByStudent = {for (final s in summary.students) s.studentId: s};
+
   final students = <StatsStudent>[];
+
   for (final e in enrolled) {
-    final attended = sessions.where((s) => s.presentIds.contains(e.id)).length;
-    attendedMarks += attended;
+    final result = summariesByStudent[e.id]!;
+
+    // Solicitudes de justificación pendientes de aprobación.
+    final pendingJustifications = justifications
+        .where(
+          (j) =>
+              j.courseId == course.id &&
+              j.studentId == e.id &&
+              j.status == JustificationStatus.pending,
+        )
+        .length;
+
     students.add(
       StatsStudent(
         id: e.id,
         name: e.name,
         code: e.code,
-        absences: held - attended,
+        absences: result.unjustified,
+        justifiedAbsences: result.justified,
+        pendingRecords: result.pending,
+        attended: result.attended,
         held: held,
-        maxAbsences: course.maxAbsences,
+        totalSessions: effectiveTotal,
+        maxAbsences: maxAbsences,
+        pendingJustifications: pendingJustifications,
       ),
     );
   }
 
-  final marks = enrolled.length * held;
-  final rate = marks == 0 ? null : attendedMarks * 100 / marks;
-
+  // Estadísticas semanales.
   var weekly = <double?>[];
   var week = 1;
   var weeklyStart = 1;
   var active = false;
-  if (sessions.isNotEmpty) {
-    final first = sessions
+
+  if (closedSessions.isNotEmpty) {
+    final first = closedSessions
         .map((s) => s.startsAt)
         .reduce((a, b) => a.isBefore(b) ? a : b);
+
     int weekOf(DateTime d) => d.difference(first).inDays ~/ 7;
 
     final current = weekOf(now) < 0 ? 0 : weekOf(now);
+
     final startWeek = current >= 10 ? current - 9 : 0;
+
     week = current + 1;
     weeklyStart = startWeek + 1;
+
     weekly = [
       for (var w = startWeek; w <= current; w++)
-        _weekRate(sessions.where((s) => weekOf(s.startsAt) == w).toList(), ids),
+        _weekRate(
+          closedSessions.where((s) => weekOf(s.startsAt) == w).toList(),
+          ids,
+        ),
     ];
-    active = sessions.any((s) => s.endsAt.isAfter(now));
   }
+
+  active = sessions.any(
+    (s) => !s.isClosed && !s.startsAt.isAfter(now) && s.endsAt.isAfter(now),
+  );
 
   return CourseStatsVm(
     id: course.id,
@@ -206,20 +285,14 @@ CourseStatsVm buildRealStats({
     week: week,
     weekActive: active,
     held: held,
-    total: course.totalSessions,
-    maxAbsences: course.maxAbsences,
-    marks: marks,
-    attendedMarks: attendedMarks,
-    justified: justifiedMarks > marks - attendedMarks
-        ? marks - attendedMarks
-        : justifiedMarks,
-    unjustified:
-        marks -
-        attendedMarks -
-        (justifiedMarks > marks - attendedMarks
-            ? marks - attendedMarks
-            : justifiedMarks),
-    rate: rate,
+    total: effectiveTotal,
+    maxAbsences: maxAbsences,
+    marks: summary.marks,
+    attendedMarks: summary.attended,
+    justified: summary.justified,
+    unjustified: summary.unjustified,
+    pendingMarks: summary.pending,
+    rate: summary.attendancePercent,
     weekly: weekly,
     weeklyStart: weeklyStart,
     students: students,

@@ -93,6 +93,8 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
   }
 
   Future<void> _submit() async {
+    if (_loading) return;
+
     if (!_formKey.currentState!.validate()) return;
     if (!_accepted) {
       _snack('Debes aceptar los Términos y la Política de Privacidad.');
@@ -111,8 +113,10 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
             studentCode: _role == 'student' ? _code.text : null,
           );
       if (!mounted) return;
-      _snack('Cuenta creada correctamente');
-      context.go(_role == 'teacher' ? '/teacher' : '/student');
+
+      _snack('Cuenta creada. Verifica tu correo electrónico.');
+
+      context.go('/verify-email');
     } on FirebaseAuthException catch (e) {
       if (mounted) _snack(_message(e.code));
     } catch (_) {

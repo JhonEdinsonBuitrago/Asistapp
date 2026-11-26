@@ -10,6 +10,11 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/utils/name_utils.dart';
 import '../data/course_repository.dart';
 import '../data/enrollment_repository.dart';
+import '../data/pending_enrollment_repository.dart';
+
+import 'package:file_picker/file_picker.dart';
+
+import '../data/student_import_service.dart';
 
 const _teal = Color(0xFF066A5C);
 const _mint = Color(0xFFD7F5EA);
@@ -81,6 +86,15 @@ class _AddStudentsScreenState extends ConsumerState<AddStudentsScreen> {
   final Map<String, DirectoryStudent> _selected = {};
   bool _saving = false;
   _BulkResult? _bulkResult;
+  // Importación de archivos Excel y CSV.
+  String? _importFileName;
+  StudentImportResult? _importResult;
+  StudentImportPreview? _importPreview;
+
+  bool _importing = false;
+  String? _importError;
+  bool _confirmingImport = false;
+  String? _importSuccess;
 
   @override
   void initState() {
@@ -182,6 +196,317 @@ class _AddStudentsScreenState extends ConsumerState<AddStudentsScreen> {
         _selected[s.id] = s;
       }
     });
+  }
+
+  Future<void> _confirmImport() async {
+    final result = _importResult;
+    final preview = _importPreview;
+
+    if (result == null ||
+        preview == null ||
+        _importing ||
+        _saving ||
+        _confirmingImport) {
+      return;
+    }
+
+    if (preview.available.isEmpty && preview.pendingCandidates.isEmpty) {
+      _snack('No hay estudiantes disponibles para importar.');
+      return;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        return AlertDialog(
+          title: const Text('Confirmar importación'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Se realizará la siguiente operación:'),
+              const SizedBox(height: 16),
+              Text(
+                'Matrículas directas: '
+                '${preview.available.length}',
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Matrículas pendientes: '
+                '${preview.pendingCandidates.length}',
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Ya matriculados: '
+                '${preview.alreadyEnrolled.length}',
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Conflictos excluidos: '
+                '${preview.conflicts.length}',
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Datos insuficientes: '
+                '${preview.insufficientData.length}',
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                'Los estudiantes pendientes no afectarán '
+                'las estadísticas de asistencia hasta '
+                'que su matrícula sea activada.',
+                style: TextStyle(fontSize: 12, color: AppColors.textMuted),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Confirmar'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (!mounted || confirmed != true) return;
+
+    if (_confirmingImport || _importing || _saving) return;
+
+    setState(() {
+      _confirmingImport = true;
+      _importError = null;
+      _importSuccess = null;
+    });
+
+    var enrolledCount = 0;
+    var pendingCount = 0;
+    var alreadyPendingCount = 0;
+
+    try {
+      final enrollmentRepository = ref.read(enrollmentRepositoryProvider);
+
+      final pendingRepository = ref.read(pendingEnrollmentRepositoryProvider);
+
+      // Verificar nuevamente los datos antes de escribir.
+      final freshPreview = await enrollmentRepository.previewImport(
+        courseId: widget.courseId,
+        imported: result.students,
+      );
+
+      if (!mounted) return;
+
+      // Comprobar que la clasificación no haya cambiado
+      // desde que el docente revisó los resultados.
+      var changed = freshPreview.matches.length != preview.matches.length;
+
+      if (!changed) {
+        for (var i = 0; i < preview.matches.length; i++) {
+          final previous = preview.matches[i];
+          final current = freshPreview.matches[i];
+
+          if (previous.status != current.status ||
+              previous.registered?.id != current.registered?.id) {
+            changed = true;
+            break;
+          }
+        }
+      }
+
+      setState(() {
+        _importPreview = freshPreview;
+      });
+
+      if (changed) {
+        _snack('Los resultados cambiaron. Revísalos y confirma nuevamente.');
+        return;
+      }
+
+      // 1. Matricular estudiantes registrados.
+      // 1. Matricular estudiantes registrados.
+      if (freshPreview.studentsToEnroll.isNotEmpty) {
+        enrolledCount = await enrollmentRepository.enroll(
+          courseId: widget.courseId,
+          courseName: '',
+          courseCode: '',
+          students: freshPreview.studentsToEnroll,
+        );
+      }
+
+      // 2. Guardar estudiantes pendientes de registro.
+      if (freshPreview.pendingCandidates.isNotEmpty) {
+        final pendingResult = await pendingRepository.createPending(
+          courseId: widget.courseId,
+          matches: freshPreview.pendingCandidates,
+        );
+
+        pendingCount = pendingResult.created;
+        alreadyPendingCount = pendingResult.alreadyPending;
+      }
+
+      if (!mounted) return;
+
+      setState(() {
+        _importSuccess =
+            'Importación completada.\n'
+            'Nuevas matrículas: $enrolledCount\n'
+            'Nuevos pendientes: $pendingCount\n'
+            'Pendientes existentes: $alreadyPendingCount';
+
+        _importPreview = null;
+      });
+
+      _snack('Importación completada correctamente.');
+    } on FirebaseException catch (e) {
+      if (mounted) {
+        setState(() {
+          _importError = switch (e.code) {
+            'permission-denied' =>
+              'Firebase rechazó la operación. '
+                  'Revisa los permisos del curso.',
+            'unavailable' => 'No hay conexión disponible con Firebase.',
+            _ => 'Error de Firebase: ${e.code}',
+          };
+
+          _importError =
+              '$_importError\n'
+              'Es posible que algunos registros ya se '
+              'hayan guardado. Verifica antes de reintentar.';
+        });
+      }
+
+      debugPrint('Error al confirmar importación: ${e.message}');
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _importError =
+              'No se pudo completar la importación. '
+              'Algunos registros podrían haberse guardado. '
+              'Verifica antes de reintentar.';
+        });
+      }
+
+      debugPrint('Error al confirmar importación: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _confirmingImport = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _pickImportFile() async {
+    if (_importing || _saving || _confirmingImport) return;
+
+    setState(() {
+      _importing = true;
+      _importError = null;
+    });
+
+    try {
+      final file = await FilePicker.pickFile(
+        type: FileType.custom,
+        allowedExtensions: ['xlsx', 'csv'],
+      );
+
+      if (!mounted || file == null) return;
+
+      setState(() {
+        _importFileName = file.name;
+        _importResult = null;
+        _importPreview = null;
+        _importSuccess = null;
+      });
+
+      final bytes = await file.readAsBytes();
+
+      if (!mounted) return;
+
+      if (bytes.isEmpty) {
+        throw const FormatException(
+          'No se pudo leer el contenido del archivo.',
+        );
+      }
+
+      // Limitar el tamaño para evitar problemas de memoria.
+      if (bytes.length > 5 * 1024 * 1024) {
+        throw const FormatException(
+          'El archivo supera el tamaño máximo de 5 MB.',
+        );
+      }
+
+      // Leer y validar los estudiantes del documento.
+      final result = const StudentImportService().readFile(
+        bytes: bytes,
+        extension: file.extension ?? '',
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        _importResult = result;
+      });
+
+      // Consultar y clasificar los estudiantes en Firebase.
+      final preview = await ref
+          .read(enrollmentRepositoryProvider)
+          .previewImport(courseId: widget.courseId, imported: result.students);
+
+      if (!mounted) return;
+
+      setState(() {
+        _importPreview = preview;
+      });
+
+      _snack('${result.students.length} estudiantes procesados.');
+    } on FormatException catch (e) {
+      if (mounted) {
+        setState(() {
+          _importError = e.message;
+        });
+      }
+    } on TimeoutException {
+      if (mounted) {
+        setState(() {
+          _importError = 'La consulta tardó demasiado. Revisa tu conexión.';
+        });
+      }
+    } on FirebaseException catch (e) {
+      if (mounted) {
+        setState(() {
+          _importError = switch (e.code) {
+            'permission-denied' =>
+              'No tienes permiso para consultar los estudiantes.',
+            'failed-precondition' =>
+              'Firebase requiere una configuración adicional '
+                  'para realizar la consulta.',
+            'unavailable' => 'No hay conexión disponible con Firebase.',
+            _ => 'Error de Firebase: ${e.code}',
+          };
+        });
+      }
+
+      debugPrint('Error de importación: ${e.message}');
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _importError = 'No se pudo procesar el archivo.';
+        });
+      }
+
+      debugPrint('Error de importación: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _importing = false;
+        });
+      }
+    }
   }
 
   void _runBulk(Set<String> enrolledIds) {
@@ -385,6 +710,560 @@ class _AddStudentsScreenState extends ConsumerState<AddStudentsScreen> {
 
   // ------------------------------ Interfaz ------------------------------
 
+  Widget _fileImportCard() {
+    final result = _importResult;
+    final preview = _importPreview;
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(22),
+        boxShadow: _shadow,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.upload_file_outlined, color: AppColors.navy),
+              SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Importar lista de estudiantes',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    color: AppColors.navy,
+                  ),
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 10),
+
+          const Text(
+            'Selecciona un archivo Excel o CSV con los '
+            'códigos, nombres y correos de tus estudiantes.',
+            style: TextStyle(
+              color: AppColors.textMuted,
+              fontSize: 13,
+              height: 1.4,
+            ),
+          ),
+
+          const SizedBox(height: 16),
+
+          Material(
+            color: _soft,
+            borderRadius: BorderRadius.circular(16),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(16),
+              onTap: (_importing || _saving || _confirmingImport)
+                  ? null
+                  : _pickImportFile,
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: const Color(0xFFCBD8EA)),
+                ),
+                child: Column(
+                  children: [
+                    Icon(
+                      _importFileName == null
+                          ? Icons.cloud_upload_outlined
+                          : Icons.description_outlined,
+                      size: 38,
+                      color: _importFileName == null ? AppColors.navy : _teal,
+                    ),
+
+                    const SizedBox(height: 10),
+
+                    Text(
+                      _importFileName ?? 'Seleccionar archivo',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: AppColors.navy,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 14,
+                      ),
+                    ),
+
+                    const SizedBox(height: 5),
+
+                    Text(
+                      _importFileName == null
+                          ? 'Formatos XLSX y CSV · Máx. 5 MB'
+                          : 'Toca para seleccionar otro archivo',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: AppColors.textMuted,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+
+          if (_importing) ...[
+            const SizedBox(height: 16),
+            const LinearProgressIndicator(color: _teal),
+            const SizedBox(height: 10),
+            Text(
+              result == null
+                  ? 'Leyendo archivo...'
+                  : 'Verificando estudiantes en Firebase...',
+              style: const TextStyle(color: AppColors.textMuted, fontSize: 13),
+            ),
+          ],
+
+          if (_importSuccess != null) ...[
+            const SizedBox(height: 14),
+
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: _mint,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(
+                    Icons.check_circle_outline,
+                    color: _teal,
+                    size: 25,
+                  ),
+
+                  const SizedBox(width: 10),
+
+                  Expanded(
+                    child: Text(
+                      _importSuccess!,
+                      style: const TextStyle(
+                        color: _teal,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        height: 1.6,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+
+          if (_importError != null) ...[
+            const SizedBox(height: 14),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFDE8E7),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                _importError!,
+                style: const TextStyle(color: _red, fontSize: 13),
+              ),
+            ),
+          ],
+
+          if (result != null) ...[
+            const SizedBox(height: 16),
+
+            Text(
+              '${result.totalRows} filas encontradas',
+              style: const TextStyle(
+                color: AppColors.navy,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+
+            const SizedBox(height: 8),
+
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _importChip('Válidas', result.students.length, _teal, _mint),
+                _importChip(
+                  'Duplicadas',
+                  result.duplicateRows,
+                  _amberFg,
+                  _amberBg,
+                ),
+                _importChip(
+                  'Inválidas',
+                  result.invalidRows,
+                  _red,
+                  const Color(0xFFFDE8E7),
+                ),
+              ],
+            ),
+          ],
+
+          if (preview != null) ...[
+            const SizedBox(height: 16),
+            const Divider(),
+            const SizedBox(height: 8),
+
+            const Text(
+              'Resultado de la verificación',
+              style: TextStyle(
+                color: AppColors.navy,
+                fontSize: 15,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+
+            const SizedBox(height: 12),
+
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _importChip(
+                  'Disponibles',
+                  preview.available.length,
+                  _teal,
+                  _mint,
+                ),
+                _importChip(
+                  'Ya inscritos',
+                  preview.alreadyEnrolled.length,
+                  AppColors.navy,
+                  _blueBg,
+                ),
+                _importChip(
+                  'Sin cuenta',
+                  preview.notRegistered.length,
+                  _amberFg,
+                  _amberBg,
+                ),
+                _importChip(
+                  'Conflictos',
+                  preview.conflicts.length,
+                  _red,
+                  const Color(0xFFFDE8E7),
+                ),
+                _importChip(
+                  'Datos insuficientes',
+                  preview.insufficientData.length,
+                  _amberFg,
+                  _amberBg,
+                ),
+              ],
+            ),
+
+            const SizedBox(height: 14),
+
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _confirmingImport ? null : _showImportDetails,
+                icon: const Icon(Icons.list_alt),
+                label: const Text('Ver detalle de estudiantes'),
+              ),
+            ),
+
+            const SizedBox(height: 12),
+
+            SizedBox(
+              width: double.infinity,
+              height: 50,
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: _teal,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+                onPressed:
+                    _importing ||
+                        _saving ||
+                        _confirmingImport ||
+                        (preview.available.isEmpty &&
+                            preview.pendingCandidates.isEmpty)
+                    ? null
+                    : _confirmImport,
+                icon: _confirmingImport
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.cloud_done_outlined),
+                label: Text(
+                  _confirmingImport
+                      ? 'Guardando matrículas...'
+                      : 'Confirmar importación',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
+            ),
+
+            if (preview.pendingCandidates.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: _amberBg,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.info_outline, color: _amberFg, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '${preview.pendingCandidates.length} '
+                        'estudiantes podrán quedar pendientes '
+                        'de registro. Aún no se han guardado '
+                        'matrículas.',
+                        style: const TextStyle(
+                          color: _amberFg,
+                          fontSize: 12.5,
+                          height: 1.4,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _importChip(
+    String label,
+    int count,
+    Color foreground,
+    Color background,
+  ) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Text(
+        '$label: $count',
+        style: TextStyle(
+          color: foreground,
+          fontWeight: FontWeight.w700,
+          fontSize: 12,
+        ),
+      ),
+    );
+  }
+
+  void _showImportDetails() {
+    final preview = _importPreview;
+
+    if (preview == null) return;
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: FractionallySizedBox(
+            heightFactor: 0.85,
+            child: Column(
+              children: [
+                const SizedBox(height: 10),
+
+                Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: Colors.black26,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Estudiantes importados (${preview.total})',
+                          style: const TextStyle(
+                            color: AppColors.navy,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 17,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        icon: const Icon(Icons.close),
+                      ),
+                    ],
+                  ),
+                ),
+
+                const Divider(height: 1),
+
+                Expanded(
+                  child: ListView.separated(
+                    padding: const EdgeInsets.all(16),
+                    itemCount: preview.matches.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 10),
+                    itemBuilder: (context, index) {
+                      final match = preview.matches[index];
+                      final student = match.imported;
+
+                      final (label, color, bg, icon) = switch (match.status) {
+                        StudentImportStatus.available => (
+                          'Disponible',
+                          _teal,
+                          _mint,
+                          Icons.person_add_alt_1,
+                        ),
+                        StudentImportStatus.alreadyEnrolled => (
+                          'Ya matriculado',
+                          AppColors.navy,
+                          _blueBg,
+                          Icons.check_circle_outline,
+                        ),
+                        StudentImportStatus.notRegistered => (
+                          'Sin cuenta',
+                          _amberFg,
+                          _amberBg,
+                          Icons.person_outline,
+                        ),
+                        StudentImportStatus.conflict => (
+                          'Conflicto de identidad',
+                          _red,
+                          const Color(0xFFFDE8E7),
+                          Icons.warning_amber_rounded,
+                        ),
+                        StudentImportStatus.insufficientData => (
+                          'Datos insuficientes',
+                          _amberFg,
+                          _amberBg,
+                          Icons.info_outline,
+                        ),
+                      };
+
+                      return Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: _soft,
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            CircleAvatar(
+                              backgroundColor: bg,
+                              child: Icon(icon, color: color),
+                            ),
+
+                            const SizedBox(width: 12),
+
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    student.name,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      color: AppColors.navy,
+                                    ),
+                                  ),
+
+                                  const SizedBox(height: 4),
+
+                                  if (student.code.isNotEmpty)
+                                    Text(
+                                      'Código: ${student.code}',
+                                      style: const TextStyle(
+                                        color: AppColors.textMuted,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+
+                                  if (student.email.isNotEmpty)
+                                    Text(
+                                      student.email,
+                                      style: const TextStyle(
+                                        color: AppColors.textMuted,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+
+                                  const SizedBox(height: 8),
+
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: bg,
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: Text(
+                                      label,
+                                      style: TextStyle(
+                                        color: color,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+
+                                  if (match.message != null) ...[
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      match.message!,
+                                      style: const TextStyle(
+                                        color: AppColors.textMuted,
+                                        fontSize: 12,
+                                        height: 1.3,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final info = _resolveCourse();
@@ -452,8 +1331,11 @@ class _AddStudentsScreenState extends ConsumerState<AddStudentsScreen> {
                         const SizedBox(height: 14),
                         if (_tab == 0)
                           ..._manualTab(enrolledIds)
-                        else
+                        else ...[
+                          _fileImportCard(),
+                          const SizedBox(height: 14),
                           ..._bulkTab(enrolledIds),
+                        ],
                         const SizedBox(height: 16),
                         _SelectedPanel(
                           selected: _selected.values.toList(),

@@ -10,6 +10,8 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../teacher/data/course_repository.dart';
 import '../../teacher/data/enrollment_repository.dart';
+import '../../teacher/data/course_stats_data.dart';
+import '../../teacher/data/student_detail_data.dart';
 import '../data/attendance_models.dart';
 import '../data/attendance_repository.dart';
 import '../data/claim_validator.dart';
@@ -156,12 +158,18 @@ class _TeacherQrScreenState extends ConsumerState<TeacherQrScreen> {
 
   void _onTick() {
     final s = _local;
+
     if (!mounted || s == null) return;
+
+    // Cuando termina el tiempo, ejecutar el mismo cierre
+    // que utiliza el botón "Finalizar sesión".
     if (_nowMs() >= s.endsAtMs) {
-      _endLocal();
+      unawaited(_finish());
       return;
     }
-    setState(() {}); // refresca el QR y los contadores
+
+    // Actualizar temporizador, QR y contadores.
+    setState(() {});
   }
 
   /// Termina la parte local (QR) y pasa a revisar los registros de esa sesión.
@@ -185,14 +193,39 @@ class _TeacherQrScreenState extends ConsumerState<TeacherQrScreen> {
 
   Future<void> _finish() async {
     final s = _local;
+
     if (s != null) {
+      final repository = ref.read(attendanceRepositoryProvider);
+      final container = ProviderScope.containerOf(context);
+
+      // Cerrar la sesión en Firebase sin bloquear la interfaz.
       unawaited(
-        ref
-            .read(attendanceRepositoryProvider)
+        repository
             .closeSession(s.id, _nowMs())
-            .catchError((Object _) {}),
+            .then((_) {
+              // Actualizar estadísticas solo cuando Firebase
+              // confirme que la sesión fue cerrada.
+              if (!mounted) return;
+
+              // Actualizar las estadísticas generales del curso.
+              container.invalidate(courseAttendanceProvider(s.courseId));
+
+              // Actualizar los historiales individuales que estén
+              // activos y dependan de los registros de asistencia.
+              container.invalidate(studentRecordsProvider);
+            })
+            .catchError((Object error) {
+              if (mounted) {
+                _snack(
+                  'No se pudo confirmar el cierre de la sesión. '
+                  'Revisa tu conexión.',
+                );
+              }
+            }),
       );
     }
+
+    // Finalizar la vista QR sin esperar la respuesta de Firebase.
     await _endLocal();
   }
 
@@ -434,7 +467,7 @@ class _TeacherQrScreenState extends ConsumerState<TeacherQrScreen> {
       code: totp.qrCode(step),
     );
     final secsToNext = (totp.msToNextStep(now) / 1000).ceil();
-    final leftMs = (s.endsAtMs - now).clamp(0, 1 << 40).toInt();
+    final leftMs = math.max(0, s.endsAtMs - now);
     final totalMs = math.max(1, s.endsAtMs - s.startsAtMs);
     final left = Duration(milliseconds: leftMs);
     final mm = left.inMinutes.toString().padLeft(2, '0');
@@ -1127,9 +1160,7 @@ class _TeacherQrScreenState extends ConsumerState<TeacherQrScreen> {
       code: totp.qrCode(step),
     );
     final secsToNext = (totp.msToNextStep(now) / 1000).ceil();
-    final left = Duration(
-      milliseconds: (s.endsAtMs - now).clamp(0, 1 << 40).toInt(),
-    );
+    final left = Duration(milliseconds: math.max(0, s.endsAtMs - now));
     final mm = left.inMinutes.toString().padLeft(2, '0');
     final ss = _two(left.inSeconds % 60);
 
@@ -1795,6 +1826,21 @@ class _ClaimsPanelState extends ConsumerState<_ClaimsPanel> {
     super.dispose();
   }
 
+  /// Actualiza los datos de asistencia después de una validación.
+  void _refreshAttendanceStats(Iterable<String> studentIds) {
+    final courseId = widget.session.courseId;
+
+    // Actualiza las estadísticas generales del curso.
+    ref.invalidate(courseAttendanceProvider(courseId));
+
+    // Actualiza el historial de los estudiantes afectados.
+    for (final studentId in studentIds.toSet()) {
+      ref.invalidate(
+        studentRecordsProvider((courseId: courseId, studentId: studentId)),
+      );
+    }
+  }
+
   Future<void> _onClaims(List<ClaimInfo> claims) async {
     if (!mounted) return;
     setState(() => _claims = claims);
@@ -1844,10 +1890,16 @@ class _ClaimsPanelState extends ConsumerState<_ClaimsPanel> {
     if (updates.isEmpty) return;
 
     _validating = true;
+
     try {
       await ref
           .read(attendanceRepositoryProvider)
           .applyValidation(widget.session.id, updates);
+
+      if (!mounted) return;
+
+      // Recargar estadísticas después de guardar las validaciones.
+      _refreshAttendanceStats(updates.map((update) => update.studentId));
     } catch (_) {
       if (mounted) {
         setState(
@@ -1865,6 +1917,11 @@ class _ClaimsPanelState extends ConsumerState<_ClaimsPanel> {
       await ref
           .read(attendanceRepositoryProvider)
           .reviewClaim(widget.session.id, c.studentId, approve: approve);
+
+      if (!mounted) return;
+
+      // Actualizar estadísticas e historial del estudiante.
+      _refreshAttendanceStats([c.studentId]);
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context)

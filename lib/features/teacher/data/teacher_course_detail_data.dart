@@ -1,5 +1,8 @@
 import 'course_repository.dart';
 import 'enrollment_repository.dart';
+import '../../attendance/data/attendance_repository.dart';
+import 'attendance_calculator.dart';
+import '../../justifications/data/justification_data.dart';
 
 enum CourseTone { excellent, normal, risk, optimal }
 
@@ -25,12 +28,20 @@ class RosterStudent {
     required this.attendance,
     this.starred = false,
     this.noData = false,
+    this.justifiedAbsences = 0,
+    this.pendingRecords = 0,
   });
 
   final String id;
   final String name;
   final String code;
   final int absences;
+
+  /// Inasistencias justificadas y aprobadas.
+  final int justifiedAbsences;
+
+  /// Registros pendientes de validación.
+  final int pendingRecords;
   final bool noData;
 
   /// Porcentaje de asistencia.
@@ -52,29 +63,74 @@ class RosterStudent {
 
   RosterStatus status(int maxAbsences) {
     if (noData) return RosterStatus.none;
-    if (absences > maxAbsences) return RosterStatus.lost;
-    if (attendance < 80) return RosterStatus.risk;
-    if (attendance < 85) return RosterStatus.attention;
-    if (attendance < 90) return RosterStatus.regular;
-    if (attendance >= 100) return RosterStatus.perfect;
-    if (attendance >= 95) return RosterStatus.excellent;
+
+    if (absences > maxAbsences) {
+      return RosterStatus.lost;
+    }
+
+    if (absences == 0) {
+      if (attendance == 100) {
+        return RosterStatus.perfect;
+      }
+
+      return RosterStatus.excellent;
+    }
+
+    final remaining = maxAbsences - absences;
+
+    if (remaining == 0) return RosterStatus.risk;
+    if (remaining == 1) return RosterStatus.attention;
+    if (remaining == 2) return RosterStatus.attention;
+    if (remaining == 3) return RosterStatus.regular;
+
     return RosterStatus.ok;
   }
 
   RosterGroup group(int maxAbsences) {
     if (noData) return RosterGroup.none;
-    if (absences > maxAbsences || attendance < 80) return RosterGroup.risk;
-    if (attendance < 90) return RosterGroup.regular;
-    return RosterGroup.ok;
+
+    final currentStatus = status(maxAbsences);
+
+    return switch (currentStatus) {
+      RosterStatus.lost || RosterStatus.risk => RosterGroup.risk,
+
+      RosterStatus.attention || RosterStatus.regular => RosterGroup.regular,
+
+      RosterStatus.none => RosterGroup.none,
+
+      _ => RosterGroup.ok,
+    };
   }
 
   String faultsText(int maxAbsences) {
     if (noData) return 'Sin registros aún';
-    final base = '$absences ${absences == 1 ? 'falta' : 'faltas'}';
-    if (absences > maxAbsences) return '$base (Límite excedido)';
-    if (absences > 0 && absences == maxAbsences) return '$base (Al límite)';
-    if (absences > 0 && absences == maxAbsences - 1)
-      return '$base (1 del límite)';
+
+    final parts = <String>['$absences ${absences == 1 ? 'falta' : 'faltas'}'];
+
+    if (justifiedAbsences > 0) {
+      parts.add(
+        '$justifiedAbsences '
+        '${justifiedAbsences == 1 ? 'justificada' : 'justificadas'}',
+      );
+    }
+
+    if (pendingRecords > 0) {
+      parts.add(
+        '$pendingRecords '
+        '${pendingRecords == 1 ? 'pendiente' : 'pendientes'}',
+      );
+    }
+
+    final base = parts.join(' • ');
+
+    if (absences > maxAbsences) {
+      return '$base (Límite excedido)';
+    }
+
+    if (absences > 0 && absences == maxAbsences) {
+      return '$base (Al límite)';
+    }
+
     return base;
   }
 }
@@ -128,28 +184,87 @@ class CourseDetailVm {
 }
 
 /// Detalle de un curso real creado por el docente (aún sin matrícula).
-RosterStudent rosterFromEnrolled(EnrolledStudent e) => RosterStudent(
-  id: e.id,
-  name: e.name,
-  code: e.code,
-  absences: 0,
-  attendance: 0,
-  noData: true,
-);
 
-/// Detalle de un curso real creado por el docente.
+RosterStudent rosterFromEnrolled(
+  EnrolledStudent e, {
+  String courseId = '',
+  List<SessionAttendance> sessions = const [],
+  List<JustificationInfo> justifications = const [],
+  StudentAttendanceSummary? summary,
+}) {
+  final result =
+      summary ??
+      calculateStudentAttendance(
+        courseId: courseId,
+        studentId: e.id,
+        sessions: sessions,
+        justifications: justifications,
+      );
+
+  return RosterStudent(
+    id: e.id,
+    name: e.name,
+    code: e.code,
+    absences: result.unjustified,
+    justifiedAbsences: result.justified,
+    pendingRecords: result.pending,
+    attendance: result.attendancePercent.round(),
+    noData: !result.hasData,
+  );
+}
+
 CourseDetailVm courseDetailFromCreated(
   CreatedCourse c, {
   List<EnrolledStudent> enrolled = const [],
-}) => CourseDetailVm(
-  id: c.id,
-  name: c.name,
-  code: c.code,
-  cycle: c.period,
-  heldSessions: 0,
-  totalSessions: c.totalSessions,
-  maxAbsences: c.maxAbsences,
-  hasClassToday: false,
-  students: enrolled.map(rosterFromEnrolled).toList(),
-  isSample: false,
-);
+  List<SessionAttendance> sessions = const [],
+  List<JustificationInfo> justifications = const [],
+}) {
+  final summary = calculateCourseAttendance(
+    courseId: c.id,
+    studentIds: enrolled.map((e) => e.id),
+    sessions: sessions,
+    justifications: justifications,
+  );
+
+  final summariesByStudent = {
+    for (final student in summary.students) student.studentId: student,
+  };
+
+  final now = DateTime.now();
+
+  // Si el curso finalizó, se utiliza el número
+  // real de sesiones realizadas.
+  final isFinished = c.status == 'finished';
+
+  final effectiveTotal = isFinished ? summary.held : c.totalSessions;
+
+  // Máximo permitido: 20% del total de sesiones.
+  final maxAbsences = effectiveTotal * CourseRepository.tolerancePercent ~/ 100;
+
+  return CourseDetailVm(
+    id: c.id,
+    name: c.name,
+    code: c.code,
+    cycle: c.period,
+    heldSessions: summary.held,
+    totalSessions: effectiveTotal,
+    maxAbsences: maxAbsences,
+    hasClassToday: sessions.any(
+      (s) =>
+          s.startsAt.year == now.year &&
+          s.startsAt.month == now.month &&
+          s.startsAt.day == now.day,
+    ),
+    attendance: summary.attendancePercent,
+    students: enrolled.map((e) {
+      return rosterFromEnrolled(
+        e,
+        courseId: c.id,
+        sessions: sessions,
+        justifications: justifications,
+        summary: summariesByStudent[e.id],
+      );
+    }).toList(),
+    isSample: false,
+  );
+}

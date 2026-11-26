@@ -142,7 +142,7 @@ _tone(StatsRisk r) {
         border: _mintStrong,
         fg: _teal,
         icon: Icons.check_circle_outline,
-        title: 'Asistencia en orden',
+        title: 'Dentro del límite de faltas',
         strong: false,
       );
   }
@@ -184,18 +184,19 @@ class _StudentAttendanceDetailScreenState
   }
 
   List<ClassRecord> _visible(StudentDetailVm vm) {
-    return vm.records
-        .where(
-          (r) => switch (_filter) {
-            1 => r.status == ClassStatus.present,
-            2 =>
-              r.status != ClassStatus.present &&
-                  r.status != ClassStatus.justified,
-            3 => r.status == ClassStatus.justified,
-            _ => true,
-          },
-        )
-        .toList();
+    return vm.records.where((r) {
+      switch (_filter) {
+        case 1:
+          return r.status == ClassStatus.present;
+        case 2:
+          return r.status == ClassStatus.absent ||
+              r.status == ClassStatus.rejected;
+        case 3:
+          return r.status == ClassStatus.justified;
+        default:
+          return true;
+      }
+    }).toList();
   }
 
   // ------------------------------ Mensajes ------------------------------
@@ -272,19 +273,25 @@ class _StudentAttendanceDetailScreenState
     StatsRisk.watch || StatsRisk.early =>
       'está cerca del máximo de ${vm.maxAbsences} inasistencias permitido',
     _ =>
-      'se mantiene dentro del máximo de ${vm.maxAbsences} inasistencias permitido',
+      'El estudiante se mantiene dentro del máximo de ${vm.maxAbsences} faltas injustificadas permitido',
   };
 
   void _alert(StudentDetailVm vm) {
-    final extra = vm.isCritical
-        ? 'Una falta más puede afectar tu derecho a presentar la evaluación final. '
-        : '';
     _showCopyDialog(
       title: 'Alerta para ${vm.firstName}',
       message:
-          'Hola ${vm.firstName}, en ${vm.courseName} llevas ${vm.absences} inasistencias de ${vm.held} clases dictadas y el máximo permitido es ${vm.maxAbsences}. '
-          '$extra'
-          'Habla con tu docente y, si tienes soportes de justificación, radícalos cuanto antes.',
+          'Hola ${vm.firstName}, te comparto un resumen '
+          'de tu asistencia en ${vm.courseName}.\n\n'
+          'Sesiones finalizadas: ${vm.held}\n'
+          'Asistencias confirmadas: ${vm.present}\n'
+          'Faltas injustificadas: ${vm.unjustified}\n'
+          'Faltas justificadas: ${vm.justified}\n'
+          'Registros pendientes: ${vm.inReview}\n'
+          'Máximo permitido: ${vm.maxAbsences} faltas.\n'
+          'Faltas disponibles: ${vm.remaining}.\n\n'
+          '${_situation(vm)}.\n\n'
+          'Si tienes alguna inquietud sobre tus registros, '
+          'comunícate con el docente del curso.',
     );
   }
 
@@ -292,8 +299,16 @@ class _StudentAttendanceDetailScreenState
     _showCopyDialog(
       title: 'Citar a tutoría',
       message:
-          'Hola ${vm.firstName}, te invito a una tutoría para revisar tu asistencia en ${vm.courseName}. '
-          'Llevas ${vm.absences} inasistencias (${vm.justified} justificadas) de ${vm.held} clases dictadas, y el máximo permitido es ${vm.maxAbsences}. '
+          'Hola ${vm.firstName}, te invito a una tutoría '
+          'para revisar tu asistencia en ${vm.courseName}.\n\n'
+          'Actualmente tienes:\n'
+          '• ${vm.present} asistencias confirmadas.\n'
+          '• ${vm.unjustified} faltas injustificadas.\n'
+          '• ${vm.justified} faltas justificadas.\n'
+          '• ${vm.inReview} registros pendientes.\n\n'
+          'El máximo permitido es de ${vm.maxAbsences} '
+          'faltas injustificadas y tienes '
+          '${vm.remaining} disponibles.\n\n'
           'Indícame qué horario te conviene para reunirnos.',
     );
   }
@@ -310,7 +325,9 @@ class _StudentAttendanceDetailScreenState
           'Estudiante: ${vm.studentName} • Matrícula ${vm.studentCode}\n\n'
           'Clases dictadas: ${vm.held}\n'
           'Asistencias: ${vm.present} (${vm.attendancePercent.toStringAsFixed(1)}%)\n'
-          'Inasistencias: ${vm.absences} (${vm.faultPercent.toStringAsFixed(1)}%): ${vm.justified} justificadas y ${vm.unjustified} injustificadas\n'
+          'Faltas injustificadas: ${vm.unjustified} (${vm.faultPercent.toStringAsFixed(1)}% del curso)\n'
+          'Faltas justificadas: ${vm.justified}\n'
+          'Registros pendientes de validación: ${vm.inReview}\n'
           'Máximo permitido: ${vm.maxAbsences} inasistencias (20% de las clases del curso)\n\n'
           'Situación: el estudiante ${_situation(vm)}. '
           'Se le solicita acercarse al docente para revisar su caso y presentar, si los tiene, los soportes de justificación.',
@@ -330,8 +347,12 @@ class _StudentAttendanceDetailScreenState
       ..writeln(
         'Asistencias: ${vm.present} (${vm.attendancePercent.toStringAsFixed(1)}%)',
       )
+      ..writeln('Faltas injustificadas: ${vm.unjustified}')
+      ..writeln('Faltas justificadas: ${vm.justified}')
+      ..writeln('Registros pendientes: ${vm.inReview}')
       ..writeln(
-        'Inasistencias: ${vm.absences} (${vm.justified} justificadas, ${vm.unjustified} injustificadas)',
+        'Inasistencia injustificada: '
+        '${vm.faultPercent.toStringAsFixed(1)}% del curso',
       )
       ..writeln('Máximo permitido: ${vm.maxAbsences}')
       ..writeln()
@@ -775,8 +796,17 @@ class _StudentAttendanceDetailScreenState
             Expanded(
               child: _ActionTile(
                 icon: Icons.note_add_outlined,
-                label: 'Justificar Falta',
-                onTap: () => _soon('Justificación de faltas'),
+                label: 'Ver justificaciones',
+                onTap: () {
+                  final courseId = Uri.encodeComponent(vm.courseId);
+                  final studentId = Uri.encodeComponent(vm.studentId);
+
+                  context.push(
+                    '/teacher/justifications'
+                    '?course=$courseId'
+                    '&student=$studentId',
+                  );
+                },
               ),
             ),
             const SizedBox(width: 12),
@@ -855,10 +885,12 @@ class _StudentAttendanceDetailScreenState
             ),
           ),
         const SizedBox(height: 10),
+
         FilledButton.icon(
-          onPressed: () => _formal(vm),
+          onPressed: vm.isCritical ? () => _formal(vm) : null,
           icon: const Icon(Icons.gavel_outlined, size: 20),
           label: const Text('Emitir Notificación Formal de Riesgo'),
+
           style: FilledButton.styleFrom(
             backgroundColor: _navyBtn,
             minimumSize: const Size.fromHeight(56),
@@ -1170,22 +1202,12 @@ class _BalanceCard extends StatelessWidget {
           'Dentro del límite ($r ${r == 1 ? 'falta restante' : 'faltas restantes'})';
     }
 
-    // Barra: cuánto del límite de faltas se ha consumido.
+    // Barra: solo las faltas injustificadas consumen el límite.
     final cap = vm.maxAbsences < 1 ? 1 : vm.maxAbsences;
-    final used = vm.absences;
-    int redFlex;
-    int amberFlex;
-    int mintFlex;
-    if (used >= cap) {
-      redFlex = (vm.unjustified * 1000 / used).round();
-      amberFlex = 1000 - redFlex;
-      mintFlex = 0;
-    } else {
-      redFlex = (vm.unjustified * 1000 / cap).round();
-      amberFlex = (vm.justified * 1000 / cap).round();
-      mintFlex = 1000 - redFlex - amberFlex;
-      if (mintFlex < 0) mintFlex = 0;
-    }
+    final used = vm.unjustified.clamp(0, cap);
+
+    final redFlex = (used * 1000 / cap).round();
+    final mintFlex = 1000 - redFlex;
 
     return Container(
       padding: const EdgeInsets.all(18),
@@ -1253,7 +1275,7 @@ class _BalanceCard extends StatelessWidget {
                 const SizedBox(width: 12),
                 Expanded(
                   child: _BalanceTile(
-                    title: 'Total Faltas',
+                    title: 'Inasistencia',
                     icon: Icons.cancel_outlined,
                     iconColor: critical ? _red : t.fg,
                     bg: critical ? _redBg : t.bg,
@@ -1312,11 +1334,7 @@ class _BalanceCard extends StatelessWidget {
                       flex: redFlex,
                       child: const ColoredBox(color: _redDark),
                     ),
-                  if (amberFlex > 0)
-                    Expanded(
-                      flex: amberFlex,
-                      child: const ColoredBox(color: _amber),
-                    ),
+
                   if (mintFlex > 0)
                     Expanded(
                       flex: mintFlex,

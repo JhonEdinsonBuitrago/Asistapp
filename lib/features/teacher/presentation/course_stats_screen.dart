@@ -339,24 +339,36 @@ class _CourseStatsScreenState extends ConsumerState<CourseStatsScreen> {
         final enrolled =
             ref.watch(enrolledStudentsProvider(widget.courseId)).value ??
             const <EnrolledStudent>[];
-        final enrolledIds = {for (final e in enrolled) e.id};
-        final justifiedMarks =
-            (ref.watch(teacherJustificationsProvider).value ??
-                    const <JustificationInfo>[])
-                .where(
-                  (j) =>
-                      j.courseId == widget.courseId &&
-                      j.status == JustificationStatus.approved &&
-                      enrolledIds.contains(j.studentId),
-                )
-                .length;
+
+        final justificationsAsync = ref.watch(teacherJustificationsProvider);
+
+        if (justificationsAsync.hasError) {
+          return _scaffold(
+            Center(
+              child: OutlinedButton(
+                onPressed: () => ref.invalidate(teacherJustificationsProvider),
+                child: const Text(
+                  'Error al cargar justificaciones. Reintentar',
+                ),
+              ),
+            ),
+          );
+        }
+
+        final justifications = justificationsAsync.value;
+
+        if (justifications == null) {
+          return _scaffold(const Center(child: CircularProgressIndicator()));
+        }
+
         final vm = buildRealStats(
           course: course,
           enrolled: enrolled,
           sessions: sessions,
           now: DateTime.now(),
-          justifiedMarks: justifiedMarks,
+          justifications: justifications,
         );
+
         return _scaffold(_content(vm));
       },
     );
@@ -443,7 +455,10 @@ class _CourseStatsScreenState extends ConsumerState<CourseStatsScreen> {
                 child: Text(
                   vm.isSample
                       ? 'Datos de ejemplo: en tus cursos se calcularán con las sesiones que tomes.'
-                      : 'Calculado con las sesiones que has iniciado y los registros confirmados. Los registros en revisión cuentan cuando los apruebes.',
+                      : 'Los indicadores se calculan con las sesiones finalizadas. '
+                            'Las justificaciones aprobadas no cuentan como faltas '
+                            'injustificadas ni como asistencias. Los registros pendientes '
+                            'no generan faltas definitivas hasta que se resuelva su validación.',
                   style: const TextStyle(
                     fontSize: 12.5,
                     height: 1.4,
@@ -659,28 +674,26 @@ class _TopBar extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(8, 6, 16, 8),
       child: Row(
         children: [
-          SizedBox(
-            width: 92,
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                onPressed: onBack,
-                icon: const Icon(
-                  Icons.arrow_back,
-                  size: 20,
-                  color: AppColors.navy,
-                ),
-                label: const Text(
-                  'Volver',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.navy,
-                  ),
-                ),
+          TextButton.icon(
+            onPressed: onBack,
+            icon: const Icon(Icons.arrow_back, size: 20, color: AppColors.navy),
+            label: const Text(
+              'Volver',
+              maxLines: 1,
+              softWrap: false,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: AppColors.navy,
               ),
             ),
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+              minimumSize: const Size(0, 40),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
           ),
+
           const Expanded(
             child: FittedBox(
               fit: BoxFit.scaleDown,
@@ -923,7 +936,8 @@ class _StatsGrid extends StatelessWidget {
                 const SizedBox(width: 6),
                 Flexible(
                   child: Text(
-                    '${n - critical} en regla normal',
+                    '${vm.inOrderCount} en regla · '
+                    '${vm.attentionCount} en atención',
                     style: const TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
@@ -1154,6 +1168,7 @@ class _EmptyCard extends StatelessWidget {
 // ---------------------------------------------------------------------------
 // Distribución de faltas (dona)
 // ---------------------------------------------------------------------------
+
 class _DistributionCard extends StatelessWidget {
   const _DistributionCard({required this.vm});
 
@@ -1162,9 +1177,17 @@ class _DistributionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final marks = vm.marks;
-    final aPct = _round1(vm.attendedMarks * 100 / marks);
-    final jPct = _round1(vm.justified * 100 / marks);
-    final uPct = math.max(0.0, _round1(100 - aPct - jPct));
+
+    double percent(int count) {
+      return marks == 0 ? 0.0 : _round1(count * 100 / marks);
+    }
+
+    final aPct = percent(vm.attendedMarks);
+    final jPct = percent(vm.justified);
+    final uPct = percent(vm.unjustified);
+    final pPct = percent(vm.pendingMarks);
+
+    const pendingColor = Color(0xFF64748B);
 
     return Container(
       padding: const EdgeInsets.all(18),
@@ -1172,83 +1195,68 @@ class _DistributionCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Distribución de Faltas',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w800,
-                        color: AppColors.navy,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Acumulado de $marks registros totales',
-                      style: const TextStyle(
-                        fontSize: 13,
-                        color: AppColors.textMuted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const Icon(
-                Icons.pie_chart_outline,
-                size: 26,
-                color: AppColors.navy,
-              ),
-            ],
+          const Text(
+            'Distribución de Asistencia',
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w800,
+              color: AppColors.navy,
+            ),
           ),
-          const SizedBox(height: 18),
+
+          const SizedBox(height: 4),
+
+          Text(
+            'Acumulado de $marks registros totales',
+            style: const TextStyle(fontSize: 12.5, color: AppColors.textMuted),
+          ),
+
+          const SizedBox(height: 20),
+
           Center(
             child: SizedBox(
-              width: 200,
-              height: 200,
+              width: 190,
+              height: 190,
               child: Stack(
                 alignment: Alignment.center,
                 children: [
-                  CustomPaint(
-                    size: const Size(200, 200),
-                    painter: _DonutPainter(
-                      values: [
-                        vm.attendedMarks.toDouble(),
-                        vm.justified.toDouble(),
-                        vm.unjustified.toDouble(),
-                      ],
-                      colors: const [_teal, _amber, _red],
+                  Positioned.fill(
+                    child: CustomPaint(
+                      painter: _DonutPainter(
+                        values: [
+                          vm.attendedMarks.toDouble(),
+                          vm.justified.toDouble(),
+                          vm.unjustified.toDouble(),
+                          vm.pendingMarks.toDouble(),
+                        ],
+                        colors: const [_teal, _amber, _red, pendingColor],
+                      ),
                     ),
                   ),
+
                   Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       const Text(
-                        'EFECTIVA',
+                        'ASISTENCIA',
                         style: TextStyle(
                           fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 1,
+                          fontWeight: FontWeight.w700,
                           color: AppColors.textMuted,
                         ),
                       ),
                       Text(
                         '${aPct.toStringAsFixed(1)}%',
                         style: const TextStyle(
-                          fontSize: 36,
+                          fontSize: 30,
                           fontWeight: FontWeight.w800,
                           color: AppColors.navy,
-                          height: 1.1,
                         ),
                       ),
                       Text(
-                        '${vm.attendedMarks} marcas',
+                        '${vm.attendedMarks} asistencias',
                         style: const TextStyle(
-                          fontSize: 12.5,
+                          fontSize: 12,
                           color: AppColors.textMuted,
                         ),
                       ),
@@ -1258,43 +1266,119 @@ class _DistributionCard extends StatelessWidget {
               ),
             ),
           ),
-          const SizedBox(height: 18),
+
+          const SizedBox(height: 20),
+
           Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Expanded(
-                child: _LegendCard(
-                  label: 'Asistencia',
-                  dot: _teal,
-                  bg: const Color(0xFFEAF2FC),
-                  percent: '${aPct.toStringAsFixed(1)}%',
-                  percentColor: _teal,
-                  detail: '${vm.attendedMarks} asist.',
+                child: _category(
+                  title: 'Asistencia',
+                  percentage: aPct,
+                  count: vm.attendedMarks,
+                  color: _teal,
+                  background: _mint,
+                  unit: 'asistencias',
                 ),
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: _LegendCard(
-                  label: 'Justificada',
-                  dot: _amber,
-                  bg: const Color(0xFFFFF3DA),
-                  percent: '${jPct.toStringAsFixed(1)}%',
-                  percentColor: _amberFg,
-                  detail: '${vm.justified} faltas',
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _LegendCard(
-                  label: 'Injustificada',
-                  dot: _red,
-                  bg: _redBg,
-                  percent: '${uPct.toStringAsFixed(1)}%',
-                  percentColor: _red,
-                  detail: '${vm.unjustified} faltas',
+                child: _category(
+                  title: 'Justificada',
+                  percentage: jPct,
+                  count: vm.justified,
+                  color: _amberFg,
+                  background: const Color(0xFFFFF3D6),
+                  unit: 'faltas',
                 ),
               ),
             ],
+          ),
+
+          const SizedBox(height: 8),
+
+          Row(
+            children: [
+              Expanded(
+                child: _category(
+                  title: 'Injustificada',
+                  percentage: uPct,
+                  count: vm.unjustified,
+                  color: _red,
+                  background: _redBg,
+                  unit: 'faltas',
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _category(
+                  title: 'Pendiente',
+                  percentage: pPct,
+                  count: vm.pendingMarks,
+                  color: pendingColor,
+                  background: const Color(0xFFF1F5F9),
+                  unit: 'registros',
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _category({
+    required String title,
+    required double percentage,
+    required int count,
+    required Color color,
+    required Color background,
+    required String unit,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.navy,
+                  ),
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 6),
+
+          Text(
+            '${percentage.toStringAsFixed(1)}%',
+            style: TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.w800,
+              color: color,
+            ),
+          ),
+
+          Text(
+            '$count $unit',
+            style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
           ),
         ],
       ),
@@ -1423,6 +1507,7 @@ class _DonutPainter extends CustomPainter {
 // ---------------------------------------------------------------------------
 // Tendencia semanal
 // ---------------------------------------------------------------------------
+
 class _TrendCard extends StatelessWidget {
   const _TrendCard({required this.vm});
 
@@ -1431,16 +1516,8 @@ class _TrendCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final values = vm.weekly;
-    final present = values.whereType<double>().toList();
-    final avg = present.isEmpty
-        ? null
-        : (present.reduce((a, b) => a + b) / present.length).round();
-    final first = vm.weeklyStart;
-    final currentIndex = vm.week - first;
-    final last = first + values.length - 1;
 
-    double height(double v) =>
-        (((v - 50) / 50).clamp(0.08, 1.0)).toDouble() * 100;
+    final hasData = values.whereType<double>().isNotEmpty;
 
     return Container(
       padding: const EdgeInsets.all(18),
@@ -1448,101 +1525,128 @@ class _TrendCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  values.isEmpty
-                      ? 'Tendencia Semanal'
-                      : 'Tendencia Semanal (Sem $first a Sem $last)',
-                  style: const TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w800,
-                    color: AppColors.navy,
-                  ),
-                ),
-              ),
-              if (avg != null)
-                Text(
-                  'Promedio: $avg%',
-                  style: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.textMuted,
-                  ),
-                ),
-            ],
+          const Text(
+            'Tendencia Semanal',
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w800,
+              color: AppColors.navy,
+            ),
           ),
-          const SizedBox(height: 14),
-          if (present.isEmpty)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 20),
-              child: Center(
+
+          const SizedBox(height: 6),
+
+          const Text(
+            'Porcentaje de asistencia por semana',
+            style: TextStyle(fontSize: 12, color: AppColors.textMuted),
+          ),
+
+          const SizedBox(height: 18),
+
+          if (!hasData)
+            const Center(
+              child: Padding(
+                padding: EdgeInsets.all(20),
                 child: Text(
-                  'Aún no hay datos semanales.',
+                  'Aún no hay sesiones finalizadas',
                   style: TextStyle(color: AppColors.textMuted),
                 ),
               ),
             )
           else
             Container(
-              padding: const EdgeInsets.fromLTRB(10, 14, 10, 10),
-              decoration: const BoxDecoration(
-                color: Color(0xFFEAF2FC),
-                borderRadius: BorderRadius.all(Radius.circular(18)),
+              padding: const EdgeInsets.fromLTRB(12, 18, 12, 12),
+              decoration: BoxDecoration(
+                color: _soft,
+                borderRadius: BorderRadius.circular(18),
               ),
-              child: Column(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   SizedBox(
-                    height: 110,
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
+                    height: 120,
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        for (var i = 0; i < values.length; i++)
-                          Expanded(
-                            child: values[i] == null
-                                ? const SizedBox.shrink()
-                                : Center(
-                                    child: Container(
-                                      width: 20,
-                                      height: height(values[i]!),
-                                      decoration: BoxDecoration(
-                                        color: i == currentIndex
-                                            ? _teal
-                                            : (values[i]! < 85
-                                                  ? _amber
-                                                  : _barBlue),
-                                        borderRadius:
-                                            const BorderRadius.vertical(
-                                              top: Radius.circular(6),
-                                            ),
-                                      ),
-                                    ),
-                                  ),
+                        for (final label in ['100%', '75%', '50%', '25%', '0%'])
+                          Text(
+                            label,
+                            style: const TextStyle(
+                              fontSize: 10,
+                              color: AppColors.textMuted,
+                            ),
                           ),
                       ],
                     ),
                   ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      for (var i = 0; i < values.length; i++)
-                        Expanded(
-                          child: Text(
-                            'S${first + i}',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: i == currentIndex
-                                  ? FontWeight.w800
-                                  : FontWeight.w600,
-                              color: i == currentIndex
-                                  ? _teal
-                                  : AppColors.textMuted,
+
+                  const SizedBox(width: 12),
+
+                  Expanded(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (var i = 0; i < values.length; i++)
+                          Expanded(
+                            child: Column(
+                              children: [
+                                SizedBox(
+                                  height: 120,
+                                  child: Stack(
+                                    alignment: Alignment.bottomCenter,
+                                    children: [
+                                      if (values[i] != null)
+                                        Container(
+                                          width: 20,
+                                          height:
+                                              110 *
+                                              (values[i]! / 100)
+                                                  .clamp(0.0, 1.0)
+                                                  .toDouble(),
+                                          decoration: const BoxDecoration(
+                                            color: _teal,
+                                            borderRadius: BorderRadius.vertical(
+                                              top: Radius.circular(5),
+                                            ),
+                                          ),
+                                        ),
+
+                                      Positioned(
+                                        bottom: values[i] == null
+                                            ? 0
+                                            : 110 *
+                                                  (values[i]! / 100)
+                                                      .clamp(0.0, 1.0)
+                                                      .toDouble(),
+                                        child: Text(
+                                          values[i] == null
+                                              ? '—'
+                                              : '${values[i]!.round()}%',
+                                          style: const TextStyle(
+                                            fontSize: 9,
+                                            fontWeight: FontWeight.w700,
+                                            color: AppColors.navy,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+
+                                const SizedBox(height: 8),
+
+                                Text(
+                                  'S${vm.weeklyStart + i}',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: AppColors.textMuted,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
                 ],
               ),
@@ -1792,7 +1896,8 @@ class _StudentCard extends StatelessWidget {
                                       ),
                                     ),
                                   TextSpan(
-                                    text: '${s.absences} de ${s.held} clases',
+                                    text:
+                                        '${s.absences}/${s.maxAbsences} faltas',
                                     style: TextStyle(
                                       color: st.count,
                                       fontWeight: FontWeight.w700,
@@ -1805,6 +1910,35 @@ class _StudentCard extends StatelessWidget {
                                 height: 1.35,
                               ),
                             ),
+
+                            const SizedBox(height: 5),
+
+                            Text(
+                              'Asistencia: '
+                              '${s.attendancePercent.toStringAsFixed(1)}%',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: AppColors.textMuted,
+                              ),
+                            ),
+
+                            if (s.justifiedAbsences > 0)
+                              Text(
+                                'Justificadas: ${s.justifiedAbsences}',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: _amberFg,
+                                ),
+                              ),
+
+                            if (s.pendingRecords > 0)
+                              Text(
+                                'Pendientes: ${s.pendingRecords}',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.textMuted,
+                                ),
+                              ),
                           ],
                         ),
                       ),
@@ -1833,7 +1967,7 @@ class _StudentCard extends StatelessWidget {
                           if (!filled) ...[
                             const SizedBox(height: 4),
                             Text(
-                              riskLabel(r),
+                              r == StatsRisk.optimal ? 'Al día' : riskLabel(r),
                               style: TextStyle(
                                 fontSize: 11.5,
                                 fontWeight: FontWeight.w600,

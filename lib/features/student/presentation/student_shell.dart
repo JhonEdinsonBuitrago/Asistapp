@@ -9,6 +9,7 @@ import '../data/student_profile_data.dart';
 import 'notifications_tab.dart';
 import 'profile_tab.dart';
 import 'student_home_tab.dart';
+import '../data/auto_enrollment_repository.dart';
 
 class StudentShell extends ConsumerStatefulWidget {
   const StudentShell({super.key});
@@ -20,6 +21,45 @@ class StudentShell extends ConsumerStatefulWidget {
 class _StudentShellState extends ConsumerState<StudentShell> {
   int _index = 0;
   static const _titles = ['Inicio', 'Notificaciones', 'Perfil'];
+
+  @override
+  void initState() {
+    super.initState();
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _checkPendingEnrollments();
+      }
+    });
+  }
+
+  Future<void> _checkPendingEnrollments() async {
+    try {
+      final repository = ref.read(autoEnrollmentRepositoryProvider);
+
+      final activated = await repository.syncPendingEnrollments();
+
+      debugPrint('[AutoEnrollment] Matrículas activadas: $activated');
+
+      if (!mounted || activated == 0) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            activated == 1
+                ? 'Te has matriculado automáticamente '
+                      'en un nuevo curso.'
+                : 'Te has matriculado automáticamente '
+                      'en $activated nuevos cursos.',
+          ),
+          backgroundColor: AppColors.green,
+          duration: const Duration(seconds: 4),
+        ),
+      );
+    } catch (e) {
+      debugPrint('[AutoEnrollment] Error: $e');
+    }
+  }
 
   @override
   Widget build(BuildContext context) {

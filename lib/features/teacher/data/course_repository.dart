@@ -4,6 +4,8 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/utils/attendance_risk.dart';
+
 class CourseModality {
   const CourseModality(this.id, this.title, this.description);
 
@@ -65,6 +67,7 @@ class CreatedCourse {
     required this.status,
     this.createdAt,
     this.studentCount = 0,
+    this.tolerancePercent = 20.0,
   });
 
   final String id;
@@ -74,12 +77,34 @@ class CreatedCourse {
   final int totalSessions;
   final int academicHours;
   final int maxAbsences;
+  final double tolerancePercent;
   final String modality;
-  final String status; // 'active' | 'draft'
+
+  final String status; // 'active' | 'draft' | 'finished'
   final DateTime? createdAt;
   final int studentCount;
 
   bool get isDraft => status == 'draft';
+  bool get isActive => status == 'active';
+  bool get isFinished => status == 'finished';
+
+  /// Cantidad de sesiones utilizadas como referencia
+  /// para determinar el límite de inasistencias.
+  int referenceSessions(int heldSessions) {
+    return attendanceReferenceSessions(
+      plannedSessions: totalSessions,
+      heldSessions: heldSessions,
+      isFinished: isFinished,
+    );
+  }
+
+  /// Límite académico de faltas según el estado del curso.
+  int effectiveMaxAbsences(int heldSessions) {
+    return calculateMaxAbsences(
+      referenceSessions: referenceSessions(heldSessions),
+      tolerancePercent: tolerancePercent,
+    );
+  }
 
   factory CreatedCourse.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
     final d = doc.data() ?? <String, dynamic>{};
@@ -91,6 +116,7 @@ class CreatedCourse {
       totalSessions: (d['totalSessions'] as num?)?.toInt() ?? 0,
       academicHours: (d['academicHours'] as num?)?.toInt() ?? 0,
       maxAbsences: (d['maxAbsences'] as num?)?.toInt() ?? 0,
+      tolerancePercent: (d['tolerancePercent'] as num?)?.toDouble() ?? 20.0,
       modality: d['modality'] as String? ?? 'presencial',
       status: d['status'] as String? ?? 'active',
       createdAt: (d['createdAt'] as Timestamp?)?.toDate(),

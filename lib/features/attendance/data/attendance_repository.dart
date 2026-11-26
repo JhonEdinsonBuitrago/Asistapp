@@ -18,21 +18,32 @@ class ClaimUpdate {
 
 class SessionAttendance {
   const SessionAttendance({
+    this.sessionId = '',
     required this.startsAt,
     required this.endsAt,
     required this.presentIds,
+    this.unresolvedIds = const <String>{},
+    this.isClosed = false,
     this.reviewCount = 0,
     this.pendingCount = 0,
     this.offlineCount = 0,
   });
 
+  /// Identificador de la sesión en Firebase.
+  final String sessionId;
+
   final DateTime startsAt;
   final DateTime endsAt;
 
-  /// Estudiantes con asistencia confirmada en esa sesión.
+  /// Indica si el docente ha cerrado la sesión.
+  final bool isClosed;
+
+  /// Estudiantes con asistencia confirmada.
   final Set<String> presentIds;
 
-  /// Registros en revisión, por validar y confirmados sin conexión.
+  /// Estudiantes con asistencia pendiente o en revisión.
+  final Set<String> unresolvedIds;
+
   final int reviewCount;
   final int pendingCount;
   final int offlineCount;
@@ -260,6 +271,7 @@ class AttendanceRepository {
             .timeout(const Duration(seconds: 15));
 
         final present = <String>{};
+        final unresolved = <String>{};
         var review = 0;
         var pending = 0;
         var offline = 0;
@@ -271,15 +283,20 @@ class AttendanceRepository {
               if (data['timeVerified'] != true) offline++;
             case 'review':
               review++;
+              unresolved.add(d.id);
             case 'pending':
               pending++;
+              unresolved.add(d.id);
           }
         }
 
         return SessionAttendance(
+          sessionId: s.id,
           startsAt: s.startsAt,
           endsAt: s.endsAt,
           presentIds: present,
+          unresolvedIds: unresolved,
+          isClosed: s.hasEnded,
           reviewCount: review,
           pendingCount: pending,
           offlineCount: offline,
@@ -319,6 +336,117 @@ class AttendanceRepository {
         );
       }),
     );
+  }
+
+  /// Escucha en tiempo real el historial de asistencia
+  /// de un estudiante dentro de un curso.
+  Stream<List<StudentSessionRecord>> watchStudentRecords(
+    String courseId,
+    String studentId,
+  ) {
+    final uid = _auth.currentUser?.uid;
+
+    if (uid == null) {
+      return Stream.value(const <StudentSessionRecord>[]);
+    }
+
+    final controller = StreamController<List<StudentSessionRecord>>();
+
+    StreamSubscription<QuerySnapshot<Map<String, dynamic>>>?
+    sessionsSubscription;
+
+    final claimSubscriptions =
+        <String, StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>>{};
+
+    final sessions = <String, SessionInfo>{};
+    final claims = <String, ClaimInfo?>{};
+
+    var initialized = false;
+
+    // Sesiones cuyos registros de asistencia
+    // ya recibieron su primera respuesta de Firebase.
+    final loadedClaims = <String>{};
+
+    void emit() {
+      if (!initialized || controller.isClosed) return;
+
+      // Esperar hasta recibir la primera respuesta
+      // de asistencia de todas las sesiones.
+      if (!loadedClaims.containsAll(sessions.keys)) {
+        return;
+      }
+
+      final result =
+          sessions.values.map((session) {
+              return StudentSessionRecord(
+                session: session,
+                claim: claims[session.id],
+              );
+            }).toList()
+            ..sort((a, b) => a.session.startsAt.compareTo(b.session.startsAt));
+
+      controller.add(result);
+    }
+
+    sessionsSubscription = _sessions
+        .where('teacherId', isEqualTo: uid)
+        .where('courseId', isEqualTo: courseId)
+        .snapshots()
+        .listen((snapshot) {
+          final updatedSessions = {
+            for (final doc in snapshot.docs) doc.id: SessionInfo.fromDoc(doc),
+          };
+
+          final removedIds = sessions.keys
+              .where((id) => !updatedSessions.containsKey(id))
+              .toList();
+
+          for (final id in removedIds) {
+            unawaited(
+              claimSubscriptions.remove(id)?.cancel() ?? Future<void>.value(),
+            );
+            claims.remove(id);
+            loadedClaims.remove(id);
+          }
+
+          sessions
+            ..clear()
+            ..addAll(updatedSessions);
+
+          for (final sessionId in sessions.keys) {
+            if (claimSubscriptions.containsKey(sessionId)) {
+              continue;
+            }
+
+            claimSubscriptions[sessionId] = _claimRef(sessionId, studentId)
+                .snapshots()
+                .listen((doc) {
+                  if (!sessions.containsKey(sessionId)) return;
+
+                  claims[sessionId] = doc.exists
+                      ? ClaimInfo.fromDoc(doc)
+                      : null;
+
+                  loadedClaims.add(sessionId);
+                  emit();
+                }, onError: controller.addError);
+          }
+
+          initialized = true;
+          emit();
+        }, onError: controller.addError);
+
+    controller.onCancel = () async {
+      await sessionsSubscription?.cancel();
+
+      for (final subscription in claimSubscriptions.values) {
+        await subscription.cancel();
+      }
+
+      claimSubscriptions.clear();
+    };
+
+    return controller.stream;
   }
 
   Future<String?> fetchSecret(String sessionId) async {

@@ -2,7 +2,10 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'dart:async';
+
 import '../../attendance/data/attendance_models.dart';
+import '../../justifications/data/justification_data.dart';
 
 enum CourseStatus { safe, warning, risk }
 
@@ -41,7 +44,7 @@ class EnrolledCourse {
       teacherName.trim().isEmpty ? 'Docente del curso' : teacherName.trim();
 }
 
-enum EntryKind { present, absent, processing, review, ongoing }
+enum EntryKind { present, justified, absent, processing, review, ongoing }
 
 /// Una sesión del curso y lo que pasó con el estudiante en ella.
 class ClassEntry {
@@ -71,11 +74,19 @@ class CourseAttendance {
   int _count(EntryKind k) => entries.where((e) => e.kind == k).length;
 
   int get present => _count(EntryKind.present);
+
+  int get justified => _count(EntryKind.justified);
+
   int get absent => _count(EntryKind.absent);
+
   int get inProcess => _count(EntryKind.processing) + _count(EntryKind.review);
 
   /// Clases que ya cuentan (asistidas + faltas).
-  int get held => present + absent;
+  /// Clases contabilizadas, incluyendo las justificadas.
+  int get held => present + absent + justified;
+
+  /// Total de inasistencias, justificadas e injustificadas.
+  int get totalAbsences => absent + justified;
   double? get percent => held == 0 ? null : present * 100 / held;
   int get remaining => course.maxAbsences - absent;
 
@@ -95,11 +106,40 @@ class StudentOverview {
 
   final List<CourseAttendance> courses;
 
+  /// Total de cursos matriculados.
+  int get totalCourses => courses.length;
+
+  /// Total de asistencias efectivas.
   int get present => courses.fold<int>(0, (s, c) => s + c.present);
+
+  /// Total de faltas injustificadas.
+  int get absent => courses.fold<int>(0, (s, c) => s + c.absent);
+
+  /// Total de faltas justificadas.
+  int get justified => courses.fold<int>(0, (s, c) => s + c.justified);
+
+  /// Total de registros pendientes.
+  int get pending => courses.fold<int>(0, (s, c) => s + c.inProcess);
+
+  /// Total de inasistencias.
+  int get totalAbsences => absent + justified;
+
+  /// Total de clases contabilizadas.
   int get held => courses.fold<int>(0, (s, c) => s + c.held);
+
+  /// Porcentaje global de asistencia.
   double? get attendance => held == 0 ? null : present * 100 / held;
-  int get riskCount =>
-      courses.where((c) => c.status != CourseStatus.safe).length;
+
+  /// Cursos con alerta preventiva.
+  int get warningCount =>
+      courses.where((c) => c.status == CourseStatus.warning).length;
+
+  /// Cursos en riesgo académico.
+  int get criticalCount =>
+      courses.where((c) => c.status == CourseStatus.risk).length;
+
+  /// Total de cursos con alerta o riesgo.
+  int get riskCount => warningCount + criticalCount;
 }
 
 class StudentCoursesRepository {
@@ -210,6 +250,176 @@ class StudentCoursesRepository {
     return _build(courseId, enrollment.data() ?? <String, dynamic>{}, course);
   }
 
+  /// Escucha los cambios de las sesiones de un curso
+  /// y vuelve a calcular la asistencia del estudiante.
+
+  /// Escucha en tiempo real las sesiones y los registros
+  /// de asistencia del estudiante en un curso.
+  Stream<CourseAttendance> watchAttendance(EnrolledCourse course) {
+    final uid = _auth.currentUser?.uid;
+
+    if (uid == null) {
+      return Stream.value(CourseAttendance(course: course, entries: const []));
+    }
+
+    late final StreamController<CourseAttendance> controller;
+
+    StreamSubscription<QuerySnapshot<Map<String, dynamic>>>?
+    sessionsSubscription;
+
+    final claimSubscriptions =
+        <String, StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>>{};
+
+    final sessions = <String, SessionInfo>{};
+    final claims = <String, ClaimInfo?>{};
+    final loadedClaims = <String>{};
+
+    var initialized = false;
+
+    void emit() {
+      if (!initialized || controller.isClosed) return;
+
+      // Evitar mostrar faltas antes de cargar los registros.
+      if (!loadedClaims.containsAll(sessions.keys)) return;
+
+      final all = sessions.values.toList()
+        ..sort((a, b) => a.startsAt.compareTo(b.startsAt));
+
+      final since = course.enrolledAt;
+      final relevant = <(int, SessionInfo)>[];
+
+      for (var i = 0; i < all.length; i++) {
+        if (since == null || all[i].endsAt.isAfter(since)) {
+          relevant.add((i + 1, all[i]));
+        }
+      }
+
+      final now = DateTime.now();
+      final entries = <ClassEntry>[];
+
+      for (final item in relevant) {
+        final number = item.$1;
+        final session = item.$2;
+        final claim = claims[session.id];
+
+        final ended = session.hasEnded || !session.endsAt.isAfter(now);
+
+        EntryKind kind;
+        String? note;
+
+        if (claim == null) {
+          kind = ended ? EntryKind.absent : EntryKind.ongoing;
+          note = ended
+              ? 'Sin registro de asistencia'
+              : 'La sesión sigue abierta';
+        } else {
+          switch (claim.status) {
+            case ClaimStatus.validated:
+              kind = EntryKind.present;
+
+            case ClaimStatus.pending:
+              kind = EntryKind.processing;
+              note = 'Esperando la validación del docente';
+
+            case ClaimStatus.review:
+              kind = EntryKind.review;
+              final reason = reasonText(claim.reason);
+              note = reason.isEmpty
+                  ? 'El docente revisará tu registro'
+                  : reason;
+
+            case ClaimStatus.rejected:
+              kind = EntryKind.absent;
+              final reason = reasonText(claim.reason);
+              note = reason.isEmpty
+                  ? 'Registro no validado'
+                  : 'Registro no validado: $reason';
+          }
+        }
+
+        entries.add(
+          ClassEntry(
+            number: number,
+            session: session,
+            kind: kind,
+            claim: claim,
+            note: note,
+          ),
+        );
+      }
+
+      controller.add(CourseAttendance(course: course, entries: entries));
+    }
+
+    controller = StreamController<CourseAttendance>(
+      onCancel: () async {
+        await sessionsSubscription?.cancel();
+
+        for (final subscription in claimSubscriptions.values) {
+          await subscription.cancel();
+        }
+
+        claimSubscriptions.clear();
+      },
+    );
+
+    sessionsSubscription = _db
+        .collection('sessions')
+        .where('courseId', isEqualTo: course.id)
+        .snapshots()
+        .listen((snapshot) {
+          final updatedSessions = {
+            for (final doc in snapshot.docs) doc.id: SessionInfo.fromDoc(doc),
+          };
+
+          final removedIds = sessions.keys
+              .where((id) => !updatedSessions.containsKey(id))
+              .toList();
+
+          for (final id in removedIds) {
+            final subscription = claimSubscriptions.remove(id);
+            if (subscription != null) {
+              unawaited(subscription.cancel());
+            }
+
+            claims.remove(id);
+            loadedClaims.remove(id);
+          }
+
+          sessions
+            ..clear()
+            ..addAll(updatedSessions);
+
+          for (final sessionId in sessions.keys) {
+            if (claimSubscriptions.containsKey(sessionId)) {
+              continue;
+            }
+
+            claimSubscriptions[sessionId] = _db
+                .collection('sessions')
+                .doc(sessionId)
+                .collection('claims')
+                .doc(uid)
+                .snapshots()
+                .listen((doc) {
+                  if (!sessions.containsKey(sessionId)) return;
+
+                  claims[sessionId] = doc.exists
+                      ? ClaimInfo.fromDoc(doc)
+                      : null;
+
+                  loadedClaims.add(sessionId);
+                  emit();
+                }, onError: controller.addError);
+          }
+
+          initialized = true;
+          emit();
+        }, onError: controller.addError);
+
+    return controller.stream;
+  }
+
   /// Sesiones del curso y el registro del estudiante en cada una.
   Future<CourseAttendance> loadAttendance(EnrolledCourse course) async {
     final uid = _auth.currentUser?.uid;
@@ -309,29 +519,134 @@ final myEnrolledCoursesProvider =
     );
 
 /// Todos los cursos del estudiante con su asistencia (inicio y perfil).
-final studentOverviewProvider = FutureProvider.autoDispose<StudentOverview>((
-  ref,
-) async {
-  final repo = ref.read(studentCoursesRepositoryProvider);
-  final courses = await ref.watch(myEnrolledCoursesProvider.future);
 
-  final list = await Future.wait(
-    courses.map((c) async {
-      try {
-        return await repo.loadAttendance(c);
-      } catch (_) {
-        return CourseAttendance(course: c, entries: const []);
-      }
-    }),
-  );
-  return StudentOverview(list);
-});
+/// Resumen general del estudiante.
+/// Se actualiza cuando cambian las asistencias,
+/// justificaciones o matrículas.
+final studentOverviewProvider =
+    Provider.autoDispose<AsyncValue<StudentOverview>>((ref) {
+      final coursesAsync = ref.watch(myEnrolledCoursesProvider);
 
-/// Asistencia del estudiante en un curso (detalle e historial).
-final studentCourseAttendanceProvider = FutureProvider.autoDispose
-    .family<CourseAttendance?, String>((ref, courseId) async {
+      return coursesAsync.when(
+        loading: () => const AsyncLoading<StudentOverview>(),
+        error: (error, stackTrace) =>
+            AsyncError<StudentOverview>(error, stackTrace),
+        data: (courses) {
+          final attendances = [
+            for (final course in courses)
+              ref.watch(studentCourseAttendanceProvider(course.id)),
+          ];
+
+          for (final attendance in attendances) {
+            if (attendance.hasError) {
+              return AsyncError<StudentOverview>(
+                attendance.error!,
+                attendance.stackTrace ?? StackTrace.current,
+              );
+            }
+          }
+
+          if (attendances.any((attendance) => attendance.isLoading)) {
+            return const AsyncLoading<StudentOverview>();
+          }
+
+          final result = <CourseAttendance>[];
+
+          for (var i = 0; i < courses.length; i++) {
+            final attendance = attendances[i].asData?.value;
+
+            if (attendance != null) {
+              result.add(attendance);
+            } else {
+              result.add(
+                CourseAttendance(course: courses[i], entries: const []),
+              );
+            }
+          }
+
+          return AsyncData<StudentOverview>(StudentOverview(result));
+        },
+      );
+    });
+
+/// Asistencia del estudiante en un curso.
+/// Se actualiza automáticamente cuando Firebase
+/// detecta cambios en las sesiones o registros.
+
+/// Asistencia del estudiante en un curso.
+/// Combina los registros QR con las justificaciones.
+final studentCourseAttendanceProvider = StreamProvider.autoDispose
+    .family<CourseAttendance?, String>((ref, courseId) async* {
       final repo = ref.read(studentCoursesRepositoryProvider);
+
+      // Escuchar las justificaciones en tiempo real.
+      final justificationsAsync = ref.watch(myJustificationsProvider);
+
+      // Esperar a que estén disponibles las justificaciones.
+      final justifications = justificationsAsync.when(
+        data: (data) => data,
+        loading: () => null,
+        error: (error, stackTrace) => null,
+      );
+
+      if (justifications == null) {
+        return;
+      }
+
+      // Verificar que el estudiante esté matriculado.
       final course = await repo.fetchCourse(courseId);
-      if (course == null) return null;
-      return repo.loadAttendance(course);
+
+      if (course == null) {
+        yield null;
+        return;
+      }
+
+      final justMap = {
+        for (final j in justifications)
+          if (j.courseId == courseId) j.sessionId: j,
+      };
+
+      // Escuchar cambios en las sesiones y asistencias.
+      yield* repo.watchAttendance(course).map((attendance) {
+        final updatedEntries = attendance.entries.map((entry) {
+          final justification = justMap[entry.session.id];
+
+          // La asistencia validada tiene prioridad.
+          if (entry.kind == EntryKind.present) {
+            return entry;
+          }
+
+          if (justification == null) {
+            return entry;
+          }
+
+          switch (justification.status) {
+            case JustificationStatus.approved:
+              return ClassEntry(
+                number: entry.number,
+                session: entry.session,
+                kind: EntryKind.justified,
+                claim: entry.claim,
+                note: 'Falta justificada por el docente',
+              );
+
+            case JustificationStatus.pending:
+              return ClassEntry(
+                number: entry.number,
+                session: entry.session,
+                kind: EntryKind.review,
+                claim: entry.claim,
+                note: 'Justificación pendiente de revisión',
+              );
+
+            case JustificationStatus.rejected:
+              return entry;
+          }
+        }).toList();
+
+        return CourseAttendance(
+          course: attendance.course,
+          entries: updatedEntries,
+        );
+      });
     });

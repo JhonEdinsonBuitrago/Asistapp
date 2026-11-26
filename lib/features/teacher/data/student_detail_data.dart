@@ -65,6 +65,7 @@ class StudentDetailVm {
     required this.studentName,
     required this.studentCode,
     required this.maxAbsences,
+    this.totalSessions = 0,
     required this.records,
     required this.isSample,
     this.section,
@@ -84,6 +85,9 @@ class StudentDetailVm {
   final String? program;
   final int maxAbsences;
 
+  /// Sesiones utilizadas como referencia académica.
+  final int totalSessions;
+
   /// De la clase más reciente a la más antigua.
   final List<ClassRecord> records;
   final bool isSample;
@@ -100,19 +104,38 @@ class StudentDetailVm {
       )
       .length;
 
-  /// Todo lo que no es una asistencia confirmada cuenta como falta.
-  int get absences => held - present;
-  int get unjustified => absences - justified;
+  /// Faltas injustificadas confirmadas.
+  /// No incluye justificaciones aprobadas ni registros pendientes.
+  int get absences => records
+      .where(
+        (r) =>
+            r.status == ClassStatus.absent || r.status == ClassStatus.rejected,
+      )
+      .length;
+
+  int get unjustified => absences;
+
+  /// Faltas que todavía puede acumular antes del límite.
   int get remaining => maxAbsences - absences;
+
+  /// Porcentaje real de asistencia.
   double get attendancePercent => held == 0 ? 0 : present * 100 / held;
-  double get faultPercent => held == 0 ? 0 : absences * 100 / held;
+
+  /// Porcentaje de inasistencia respecto al total
+  /// de sesiones del curso.
+  double get faultPercent =>
+      totalSessions == 0 ? 0 : absences * 100 / totalSessions;
 
   StatsStudent get _asStats => StatsStudent(
     id: studentId,
     name: studentName,
     code: studentCode,
     absences: absences,
+    justifiedAbsences: justified,
+    pendingRecords: inReview,
+    attended: present,
     held: held,
+    totalSessions: totalSessions,
     maxAbsences: maxAbsences,
   );
 
@@ -135,9 +158,14 @@ StudentDetailVm buildRealStudentDetail({
 }) {
   final records = <ClassRecord>[];
 
-  for (var i = sessions.length - 1; i >= 0; i--) {
-    final s = sessions[i].session;
-    final c = sessions[i].claim;
+  final closedSessions =
+      sessions.where((item) => item.session.hasEnded).toList()
+        ..sort((a, b) => a.session.startsAt.compareTo(b.session.startsAt));
+
+  for (var i = closedSessions.length - 1; i >= 0; i--) {
+    final s = closedSessions[i].session;
+
+    final c = closedSessions[i].claim;
     final n = i + 1;
     final start = s.startsAt;
     final end = s.endsAt;
@@ -164,27 +192,48 @@ StudentDetailVm buildRealStudentDetail({
       justification: justification,
     );
 
+    final j = justifications[s.id];
+
+    // Una asistencia validada tiene prioridad.
+    if (c?.status != ClaimStatus.validated &&
+        j?.status == JustificationStatus.approved) {
+      records.add(
+        make(
+          ClassStatus.justified,
+          justification: Justification(
+            code: j!.code,
+            approvedBy: 'Docente del curso',
+            reason: j.description,
+          ),
+        ),
+      );
+      continue;
+    }
+
+    // Una justificación pendiente mantiene la falta
+    // en revisión, aunque el registro QR haya sido rechazado.
+    if (c?.status != ClaimStatus.validated &&
+        j?.status == JustificationStatus.pending) {
+      records.add(
+        make(ClassStatus.pending, note: 'Justificación pendiente de revisión'),
+      );
+      continue;
+    }
+
+    // Si no existe registro de asistencia ni
+    // justificación aprobada, se considera falta.
+
     if (c == null) {
-      final j = justifications[s.id];
-      if (j != null && j.status == JustificationStatus.approved) {
+      if (j?.status == JustificationStatus.pending) {
         records.add(
           make(
-            ClassStatus.justified,
-            justification: Justification(
-              code: j.code,
-              approvedBy: 'Docente del curso',
-              reason: j.description,
-            ),
+            ClassStatus.pending,
+            note: 'Justificación pendiente de revisión',
           ),
         );
       } else {
         records.add(
-          make(
-            ClassStatus.absent,
-            note: (j != null && j.status == JustificationStatus.pending)
-                ? 'Justificación pendiente de tu revisión'
-                : 'Sin registro de asistencia',
-          ),
+          make(ClassStatus.absent, note: 'Sin registro de asistencia'),
         );
       }
       continue;
@@ -249,16 +298,18 @@ StudentDetailVm buildRealStudentDetail({
     studentName: student.name,
     studentCode: student.code,
     email: student.email.isEmpty ? null : student.email,
-    maxAbsences: course.maxAbsences,
+    maxAbsences: course.effectiveMaxAbsences(closedSessions.length),
+    totalSessions: course.referenceSessions(closedSessions.length),
     records: records,
     isSample: false,
   );
 }
 
 /// Registros de un estudiante en cada sesión del curso.
-final studentRecordsProvider = FutureProvider.autoDispose
+
+final studentRecordsProvider = StreamProvider.autoDispose
     .family<List<StudentSessionRecord>, ({String courseId, String studentId})>(
       (ref, key) => ref
           .read(attendanceRepositoryProvider)
-          .loadStudentRecords(key.courseId, key.studentId),
+          .watchStudentRecords(key.courseId, key.studentId),
     );

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -25,24 +26,54 @@ class ClockService {
 
   Future<bool> sync() async {
     final user = _auth.currentUser;
+
     if (user == null) return false;
+
     final ref = _db.collection('users').doc(user.uid);
+
     try {
+      debugPrint('[ClockService] Iniciando sincronización...');
+      debugPrint('[ClockService] UID: ${user.uid}');
+      debugPrint('[ClockService] Correo: ${user.email}');
+
       final t0 = DateTime.now().millisecondsSinceEpoch;
+
       await ref
           .update({'clockProbe': FieldValue.serverTimestamp()})
-          .timeout(const Duration(seconds: 8));
+          .timeout(const Duration(seconds: 15));
+
+      debugPrint('[ClockService] Escritura realizada.');
+
+      await _db.waitForPendingWrites().timeout(const Duration(seconds: 15));
+
+      debugPrint('[ClockService] Escrituras confirmadas.');
+
       final snap = await ref
-          .get(const GetOptions(source: Source.server))
-          .timeout(const Duration(seconds: 8));
+          .snapshots(includeMetadataChanges: true)
+          .firstWhere(
+            (doc) =>
+                doc.exists &&
+                !doc.metadata.hasPendingWrites &&
+                !doc.metadata.isFromCache &&
+                doc.data()?['clockProbe'] is Timestamp,
+          )
+          .timeout(const Duration(seconds: 15));
+
       final t1 = DateTime.now().millisecondsSinceEpoch;
+
       final server =
-          (snap.data()?['clockProbe'] as Timestamp?)?.millisecondsSinceEpoch;
-      if (server == null) return false;
+          (snap.data()!['clockProbe'] as Timestamp).millisecondsSinceEpoch;
+
       _offsetMs = server - (t0 + t1) ~/ 2;
       _known = true;
+
+      debugPrint('[ClockService] Hora del servidor: $server');
+      debugPrint('[ClockService] Diferencia: $_offsetMs ms');
+      debugPrint('[ClockService] Sincronización exitosa.');
+
       return true;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[ClockService] Error: $e');
       return false;
     }
   }

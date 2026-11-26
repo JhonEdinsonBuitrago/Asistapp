@@ -134,19 +134,14 @@ class _RealHistoryScreenState extends ConsumerState<RealHistoryScreen> {
       e.kind == EntryKind.review ||
       e.kind == EntryKind.ongoing;
 
-  bool _isJustified(ClassEntry e, Map<String, JustificationInfo> jmap) =>
-      e.kind == EntryKind.absent &&
-      jmap[e.session.id]?.status == JustificationStatus.approved;
+  bool _isJustified(ClassEntry e) => e.kind == EntryKind.justified;
 
-  List<ClassEntry> _visible(
-    CourseAttendance a,
-    Map<String, JustificationInfo> jmap,
-  ) {
+  List<ClassEntry> _visible(CourseAttendance a) {
     return a.entries.reversed.where((e) {
       return switch (_filter) {
         1 => e.kind == EntryKind.present,
         2 => e.kind == EntryKind.absent,
-        3 => _isJustified(e, jmap),
+        3 => _isJustified(e),
         4 => _inProcess(e),
         _ => true,
       };
@@ -265,10 +260,10 @@ class _RealHistoryScreenState extends ConsumerState<RealHistoryScreen> {
 
   Widget _content(CourseAttendance a, Map<String, JustificationInfo> jmap) {
     final c = a.course;
-    final list = _visible(a, jmap);
+    final list = _visible(a);
     final now = DateTime.now();
     final processCount = a.entries.where(_inProcess).length;
-    final justifiedCount = a.entries.where((e) => _isJustified(e, jmap)).length;
+    final justifiedCount = a.justified;
 
     return RefreshIndicator(
       onRefresh: _refresh,
@@ -515,7 +510,7 @@ class _PresentStat extends StatelessWidget {
               ),
               const SizedBox(width: 8),
               Text(
-                pct == null ? '—' : '${pct.round()}%',
+                pct == null ? '—' : '${pct.toStringAsFixed(1)}%',
                 style: const TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w800,
@@ -538,7 +533,7 @@ class _AbsentStat extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final unjustified = a.absent - justified;
+    final unjustified = a.absent;
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -560,7 +555,7 @@ class _AbsentStat extends StatelessWidget {
             textBaseline: TextBaseline.alphabetic,
             children: [
               Text(
-                _two(a.absent),
+                _two(a.absent + justified),
                 style: const TextStyle(
                   fontSize: 34,
                   fontWeight: FontWeight.w800,
@@ -626,8 +621,15 @@ class _EntryCard extends StatelessWidget {
     final s = e.session;
     final j = justification;
     final absent = e.kind == EntryKind.absent;
-    final jState = absent ? justifyStateOf(e, j, now) : null;
-    final justified = jState == JustifyState.approved;
+    final justified = e.kind == EntryKind.justified;
+
+    final jState = justified
+        ? JustifyState.approved
+        : j?.status == JustificationStatus.pending && e.kind == EntryKind.review
+        ? JustifyState.pending
+        : absent
+        ? justifyStateOf(e, j, now)
+        : null;
 
     final (accent, pillBg, pillFg, pillText, pillIcon) = justified
         ? (
@@ -638,6 +640,13 @@ class _EntryCard extends StatelessWidget {
             Icons.verified_user_outlined,
           )
         : switch (e.kind) {
+            EntryKind.justified => (
+              _amber,
+              _amberBg,
+              _amberFg,
+              'Falta Justificada',
+              Icons.verified_user_outlined,
+            ),
             EntryKind.present => (
               _teal,
               const Color(0xFF86EFD9),

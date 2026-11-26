@@ -9,9 +9,14 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/utils/name_utils.dart';
 import '../data/course_repository.dart';
 import '../data/teacher_course_detail_data.dart';
+import '../data/course_stats_data.dart';
+import '../../attendance/data/attendance_repository.dart';
+import '../../justifications/data/justification_data.dart';
+import '../data/enrollment_repository.dart';
+import '../data/pending_enrollment_repository.dart';
 
 const _teal = Color(0xFF066A5C);
-const _mint = Color(0xFFD7F5EA);
+//const _mint = Color(0xFFD7F5EA);
 const _mintStrong = Color(0xFF9DEBD9);
 const _blueBg = Color(0xFFE3EBFA);
 const _soft = Color(0xFFEFF3FC);
@@ -79,17 +84,36 @@ class _TeacherCourseDetailScreenState
   }
 
   /// Busca el curso entre los de ejemplo y los reales.
+
   CourseDetailVm? _resolve() {
     final real = ref
         .watch(myCoursesProvider)
         .value
         ?.where((c) => c.id == widget.courseId)
         .firstOrNull;
+
     if (real == null) return null;
+
     final enrolled =
         ref.watch(enrolledStudentsProvider(widget.courseId)).value ??
         const <EnrolledStudent>[];
-    return courseDetailFromCreated(real, enrolled: enrolled);
+
+    final sessions =
+        ref.watch(courseAttendanceProvider(widget.courseId)).value ??
+        const <SessionAttendance>[];
+
+    final justificationsAsync = ref.watch(teacherJustificationsProvider);
+
+    final justifications = justificationsAsync.value;
+
+    if (justifications == null) return null;
+
+    return courseDetailFromCreated(
+      real,
+      enrolled: enrolled,
+      sessions: sessions,
+      justifications: justifications,
+    );
   }
 
   List<RosterStudent> _visible(CourseDetailVm vm) {
@@ -278,6 +302,14 @@ class _TeacherCourseDetailScreenState
                           ),
                         ],
                       ),
+                      const SizedBox(height: 14),
+
+                      _PendingStudentsCard(
+                        courseId: vm.id,
+                        onTap: () =>
+                            context.push('/teacher/course/${vm.id}/pending'),
+                      ),
+
                       const SizedBox(height: 24),
                       _rosterHeader(vm),
                       const SizedBox(height: 12),
@@ -880,7 +912,7 @@ class _AttendanceCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final avg = vm.attendance;
-    final delta = vm.facultyDelta;
+    //final delta = vm.facultyDelta;
 
     final (String, IconData, Color, Color)? chip = switch (vm.tone) {
       CourseTone.excellent => (
@@ -972,9 +1004,12 @@ class _AttendanceCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  delta == null
+                  vm.heldSessions == 0
                       ? 'Aún sin sesiones registradas'
-                      : '${delta >= 0 ? '+' : ''}${delta.toStringAsFixed(1)}% vs. promedio de facultad',
+                      : vm.heldSessions == 1
+                      ? '1 sesión finalizada'
+                      : '${vm.heldSessions} sesiones finalizadas',
+
                   style: const TextStyle(
                     fontSize: 12.5,
                     color: AppColors.textMuted,
@@ -1047,7 +1082,7 @@ class _StatTiles extends StatelessWidget {
               chipFg: hasRisk ? _red : AppColors.navy,
               value: '$risk',
               valueColor: hasRisk ? _red : AppColors.navy,
-              label: 'En riesgo crítico (<80%)',
+              label: 'En riesgo crítico',
             ),
           ),
         ],
@@ -1623,6 +1658,135 @@ class _StudentCard extends StatelessWidget {
                 ),
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PendingStudentsCard extends ConsumerWidget {
+  const _PendingStudentsCard({required this.courseId, required this.onTap});
+
+  final String courseId;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final pendingAsync = ref.watch(pendingEnrollmentsProvider(courseId));
+
+    return pendingAsync.when(
+      loading: () => _card(subtitle: 'Consultando estudiantes...', count: null),
+      error: (error, stack) =>
+          _card(subtitle: 'No se pudo consultar el contador', count: null),
+      data: (students) {
+        final count = students.where((s) => s.status == 'pending').length;
+
+        return _card(
+          subtitle: count == 0
+              ? 'No hay matrículas pendientes'
+              : count == 1
+              ? '1 estudiante por vincular'
+              : '$count estudiantes por vincular',
+          count: count,
+        );
+      },
+    );
+  }
+
+  Widget _card({required String subtitle, required int? count}) {
+    final hasPending = count != null && count > 0;
+
+    final background = hasPending ? const Color(0xFFFFF0DA) : Colors.white;
+
+    final foreground = hasPending ? _amberFg : AppColors.navy;
+
+    return Material(
+      color: background,
+      borderRadius: BorderRadius.circular(20),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(20),
+        child: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: hasPending
+                  ? const Color(0xFFEBD4B0)
+                  : const Color(0xFFE1E8F4),
+            ),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  color: hasPending ? _amberBg : _blueBg,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Icon(
+                  Icons.person_add_alt_1_outlined,
+                  color: foreground,
+                  size: 25,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Estudiantes pendientes',
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w800,
+                        color: foreground,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitle,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: foreground,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    const Text(
+                      'Ver y gestionar matrículas',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (count != null)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: hasPending ? _amberBg : _blueBg,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    '$count',
+                    style: TextStyle(
+                      color: foreground,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              const SizedBox(width: 5),
+              Icon(Icons.chevron_right, color: foreground),
+            ],
           ),
         ),
       ),

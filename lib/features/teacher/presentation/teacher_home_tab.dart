@@ -369,10 +369,18 @@ class _TeacherHomeTabState extends ConsumerState<TeacherHomeTab> {
               for (final c in courses)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 14),
+
                   child: CreatedCourseCard(
                     course: c,
+
+                    // Abrir detalles al presionar la tarjeta
+                    onTap: () {
+                      context.push('/teacher/course/${c.id}');
+                    },
+
                     onActivate: () => _activate(c),
                     onDelete: () => _delete(c),
+
                     onSoon: (text) {
                       if (text == 'Detalle del curso') {
                         context.push('/teacher/course/${c.id}');

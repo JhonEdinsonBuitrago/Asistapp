@@ -38,12 +38,26 @@ class _StudentHomeTabState extends ConsumerState<StudentHomeTab> {
   }
 
   Future<void> _refresh() async {
-    ref.invalidate(studentOverviewProvider);
-    try {
-      await ref.read(studentOverviewProvider.future);
-    } catch (_) {
-      // El error se muestra en pantalla.
+    // Actualizar la lista de cursos matriculados.
+    ref.invalidate(myEnrolledCoursesProvider);
+
+    // Actualizar las justificaciones.
+    ref.invalidate(myJustificationsProvider);
+
+    // Actualizar las asistencias de cada curso.
+    final courses = ref.read(studentOverviewProvider).asData?.value.courses;
+
+    if (courses != null) {
+      for (final course in courses) {
+        ref.invalidate(studentCourseAttendanceProvider(course.course.id));
+      }
     }
+
+    // Reconstruir el resumen general.
+    ref.invalidate(studentOverviewProvider);
+
+    // Permitir que Riverpod procese la reconstrucción.
+    await Future<void>.delayed(Duration.zero);
   }
 
   Future<void> _pickCourseToScan(StudentOverview ov) async {
@@ -438,13 +452,60 @@ class _RealSummaryCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 4),
+
           Text(
             overview.held == 0
                 ? 'Aún no hay clases dictadas en tus cursos'
                 : '${overview.present} de ${overview.held} clases asistidas',
             style: const TextStyle(fontSize: 12.5, color: AppColors.textMuted),
           ),
+          const SizedBox(height: 16),
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: _OverviewStat(
+                    value: overview.present,
+                    label: 'Asistidas',
+                    background: _mint,
+                    foreground: _teal,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _OverviewStat(
+                    value: overview.absent,
+                    label: 'Injustificadas',
+                    background: const Color(0xFFFDECEC),
+                    foreground: _red,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _OverviewStat(
+                    value: overview.justified,
+                    label: 'Justificadas',
+                    background: _amberBg,
+                    foreground: _amberFg,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (overview.pending > 0) ...[
+            const SizedBox(height: 10),
+            Text(
+              '${overview.pending} registros en proceso',
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: _amberFg,
+              ),
+            ),
+          ],
           const SizedBox(height: 18),
+
           SizedBox(
             width: double.infinity,
             height: 54,
@@ -558,8 +619,14 @@ class _RealCourseCard extends StatelessWidget {
 
     final details = <String>[
       if (a.course.code.isNotEmpty) a.course.code,
+
       if (a.held > 0)
-        '${a.absent} ${a.absent == 1 ? 'falta' : 'faltas'}${a.course.limited ? '' : ' (máx. ${a.course.maxAbsences})'}',
+        '${a.absent} ${a.absent == 1 ? 'injustificada' : 'injustificadas'}'
+            '${a.course.limited ? '' : ' (máx. ${a.course.maxAbsences})'}',
+
+      if (a.justified > 0)
+        '${a.justified} ${a.justified == 1 ? 'justificada' : 'justificadas'}',
+
       if (a.inProcess > 0) '${a.inProcess} en proceso',
     ];
 
@@ -645,7 +712,7 @@ class _RealCourseCard extends StatelessWidget {
                           ),
                           const SizedBox(width: 10),
                           Text(
-                            pct == null ? '—' : '${pct.round()}%',
+                            pct == null ? '—' : '${pct.toStringAsFixed(1)}%',
                             style: TextStyle(
                               fontSize: 26,
                               fontWeight: FontWeight.w800,
@@ -735,6 +802,56 @@ class _CoursePickerSheet extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _OverviewStat extends StatelessWidget {
+  const _OverviewStat({
+    required this.value,
+    required this.label,
+    required this.background,
+    required this.foreground,
+  });
+
+  final int value;
+  final String label;
+  final Color background;
+  final Color foreground;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Text(
+            '$value',
+            style: TextStyle(
+              fontSize: 25,
+              fontWeight: FontWeight.w800,
+              color: foreground,
+            ),
+          ),
+          const SizedBox(height: 4),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: foreground,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

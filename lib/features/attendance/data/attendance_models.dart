@@ -53,6 +53,7 @@ class SessionInfo {
     required this.startsAt,
     required this.endsAt,
     required this.stepSeconds,
+    this.status = 'open',
   });
 
   final String id;
@@ -64,8 +65,26 @@ class SessionInfo {
   final DateTime endsAt;
   final int stepSeconds;
 
+  /// Estado almacenado en Firebase: open o closed.
+  final String status;
+
+  /// Indica si el docente cerró manualmente la sesión.
+  bool get isClosed => status == 'closed';
+
+  /// Indica si la sesión terminó manualmente
+  /// o porque se agotó el tiempo programado.
+  bool get hasEnded => isClosed || !endsAt.isAfter(DateTime.now());
+
+  /// Indica si todavía se puede registrar asistencia.
+  bool get isWithinSchedule {
+    final now = DateTime.now();
+
+    return !isClosed && !now.isBefore(startsAt) && now.isBefore(endsAt);
+  }
+
   factory SessionInfo.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
     final d = doc.data() ?? <String, dynamic>{};
+
     return SessionInfo(
       id: doc.id,
       courseId: d['courseId'] as String? ?? '',
@@ -75,6 +94,7 @@ class SessionInfo {
       startsAt: (d['startsAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
       endsAt: (d['endsAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
       stepSeconds: (d['stepSeconds'] as num?)?.toInt() ?? 20,
+      status: d['status'] as String? ?? 'open',
     );
   }
 }

@@ -493,13 +493,18 @@ class _BalanceCard extends StatelessWidget {
             )
           else
             Center(
-              child: _Ring(present: a.present, absent: a.absent),
+              child: _Ring(
+                present: a.present,
+                absent: a.absent,
+                justified: a.justified,
+              ),
             ),
           if (!c.limited) ...[
             const SizedBox(height: 18),
             CourseLimitBox(attendance: a),
           ],
           const SizedBox(height: 14),
+
           IntrinsicHeight(
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -508,7 +513,7 @@ class _BalanceCard extends StatelessWidget {
                   child: _StatBox(
                     bg: _soft,
                     border: const Color(0xFFDDE6F5),
-                    label: 'Dictadas',
+                    label: 'DICTADAS',
                     labelColor: AppColors.textMuted,
                     value: '${a.held}',
                     valueColor: AppColors.navy,
@@ -518,7 +523,7 @@ class _BalanceCard extends StatelessWidget {
                     captionColor: AppColors.textMuted,
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 10),
                 Expanded(
                   child: _StatBox(
                     bg: const Color(0xFFB7F2E0),
@@ -531,12 +536,19 @@ class _BalanceCard extends StatelessWidget {
                     captionColor: _teal,
                   ),
                 ),
-                const SizedBox(width: 8),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
                 Expanded(
                   child: _StatBox(
                     bg: const Color(0xFFFDECEC),
                     border: const Color(0xFFF7C9C9),
-                    label: 'INASIST.',
+                    label: 'INJUSTIFICADAS',
                     labelColor: _red,
                     value: '${a.absent}',
                     valueColor: _red,
@@ -544,9 +556,23 @@ class _BalanceCard extends StatelessWidget {
                     captionColor: _red,
                   ),
                 ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _StatBox(
+                    bg: _amberBg,
+                    border: const Color(0xFFF5D39B),
+                    label: 'JUSTIFICADAS',
+                    labelColor: _amberFg,
+                    value: '${a.justified}',
+                    valueColor: _amberFg,
+                    caption: 'Aprobadas',
+                    captionColor: _amberFg,
+                  ),
+                ),
               ],
             ),
           ),
+
           if (a.inProcess > 0) ...[
             const SizedBox(height: 12),
             Container(
@@ -737,29 +763,38 @@ class CourseLimitBox extends StatelessWidget {
 }
 
 class _Ring extends StatelessWidget {
-  const _Ring({required this.present, required this.absent});
+  const _Ring({
+    required this.present,
+    required this.absent,
+    required this.justified,
+  });
 
   final int present;
   final int absent;
+  final int justified;
 
   @override
   Widget build(BuildContext context) {
-    final total = present + absent;
-    final pct = total == 0 ? 0 : (present * 100 / total).round();
+    final total = present + absent + justified;
+    final pct = total == 0 ? 0.0 : present * 100 / total;
 
     return SizedBox(
       width: 140,
       height: 140,
       child: CustomPaint(
-        painter: _RingPainter(present: present, absent: absent),
+        painter: _RingPainter(
+          present: present,
+          absent: absent,
+          justified: justified,
+        ),
         child: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                '$pct%',
+                '${pct.toStringAsFixed(1)}%',
                 style: const TextStyle(
-                  fontSize: 34,
+                  fontSize: 30,
                   fontWeight: FontWeight.w800,
                   color: AppColors.navy,
                   height: 1,
@@ -784,10 +819,15 @@ class _Ring extends StatelessWidget {
 }
 
 class _RingPainter extends CustomPainter {
-  const _RingPainter({required this.present, required this.absent});
+  const _RingPainter({
+    required this.present,
+    required this.absent,
+    required this.justified,
+  });
 
   final int present;
   final int absent;
+  final int justified;
 
   static const _stroke = 14.0;
 
@@ -806,28 +846,33 @@ class _RingPainter extends CustomPainter {
       paint(const Color(0xFFE6ECF7)),
     );
 
-    final total = present + absent;
+    final total = present + absent + justified;
+
     if (total == 0) return;
 
     const full = 2 * math.pi;
-    final presentSweep = present / total * full;
-    final absentSweep = absent / total * full;
+    var start = -math.pi / 2;
 
-    canvas.drawArc(rect, -math.pi / 2, presentSweep, false, paint(_teal));
-    if (absent > 0) {
-      canvas.drawArc(
-        rect,
-        -math.pi / 2 + presentSweep,
-        absentSweep,
-        false,
-        paint(_amber),
-      );
+    void drawSegment(int count, Color color) {
+      if (count <= 0) return;
+
+      final sweep = count / total * full;
+
+      canvas.drawArc(rect, start, sweep, false, paint(color));
+
+      start += sweep;
     }
+
+    drawSegment(present, _teal);
+    drawSegment(absent, _red);
+    drawSegment(justified, _amber);
   }
 
   @override
   bool shouldRepaint(covariant _RingPainter old) =>
-      old.present != present || old.absent != absent;
+      old.present != present ||
+      old.absent != absent ||
+      old.justified != justified;
 }
 
 // ---------------------------------------------------------------------------

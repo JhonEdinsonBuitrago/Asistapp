@@ -57,6 +57,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 
   Future<void> _submit() async {
+    if (_loading) return;
+
     if (!_formKey.currentState!.validate()) return;
     FocusScope.of(context).unfocus();
     setState(() => _loading = true);
@@ -78,6 +80,15 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         );
         return;
       }
+      final verified = await repo.checkEmailVerification();
+
+      if (!mounted) return;
+
+      if (!verified) {
+        context.go('/verify-email');
+        return;
+      }
+
       context.go(role == 'teacher' ? '/teacher' : '/student');
     } on FirebaseAuthException catch (e) {
       if (mounted) _snack(_message(e.code));
