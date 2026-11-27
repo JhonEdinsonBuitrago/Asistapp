@@ -12,6 +12,11 @@ import '../../student/data/student_courses_data.dart';
 import '../../student/data/student_profile_data.dart';
 import '../data/justification_data.dart';
 
+import 'package:image_picker/image_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
+
+import '../data/justification_evidence_service.dart';
+
 const _teal = Color(0xFF066A5C);
 const _mint = Color(0xFFD7F5EA);
 const _blueBg = Color(0xFFE3EBFA);
@@ -890,6 +895,12 @@ class _JustifySheetState extends ConsumerState<_JustifySheet> {
   bool _saving = false;
   String? _error;
 
+  final _evidenceService = JustificationEvidenceService();
+
+  JustificationEvidence? _evidence;
+  bool _processingEvidence = false;
+  String? _evidenceError;
+
   @override
   void dispose() {
     _description.dispose();
@@ -910,7 +921,110 @@ class _JustifySheetState extends ConsumerState<_JustifySheet> {
     ),
   );
 
+  Future<void> _pickEvidence(ImageSource source) async {
+    if (_saving || _processingEvidence) return;
+
+    FocusScope.of(context).unfocus();
+
+    setState(() {
+      _processingEvidence = true;
+      _evidenceError = null;
+    });
+
+    try {
+      final result = await _evidenceService.pick(source: source);
+
+      if (!mounted) return;
+
+      if (result != null) {
+        setState(() => _evidence = result);
+      }
+    } on FormatException catch (e) {
+      if (mounted) {
+        setState(() => _evidenceError = e.message);
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _evidenceError =
+              'No se pudo seleccionar la imagen. '
+              'Revisa los permisos e intenta nuevamente.';
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _processingEvidence = false);
+      }
+    }
+  }
+
+  void _removeEvidence() {
+    if (_saving || _processingEvidence) return;
+
+    setState(() {
+      _evidence = null;
+      _evidenceError = null;
+    });
+  }
+
+  void _previewEvidence() {
+    final evidence = _evidence;
+
+    if (evidence == null) return;
+
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => Dialog.fullscreen(
+        backgroundColor: Colors.black,
+        child: SafeArea(
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  IconButton(
+                    onPressed: () => Navigator.of(dialogContext).pop(),
+                    icon: const Icon(Icons.close, color: Colors.white),
+                  ),
+                  Expanded(
+                    child: Text(
+                      evidence.fileName,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                ],
+              ),
+              Expanded(
+                child: InteractiveViewer(
+                  minScale: 1,
+                  maxScale: 5,
+                  child: Center(
+                    child: Image.memory(evidence.bytes, fit: BoxFit.contain),
+                  ),
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Text(
+                  'Amplía la imagen para comprobar su legibilidad.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white70),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _submit() async {
+    if (_saving || _processingEvidence) return;
+
     if (!_formKey.currentState!.validate()) return;
     FocusScope.of(context).unfocus();
     setState(() {
@@ -941,6 +1055,7 @@ class _JustifySheetState extends ConsumerState<_JustifySheet> {
             description: _description.text,
             reference: _reference.text,
             replace: widget.previous != null,
+            evidence: _evidence,
           );
       if (mounted) Navigator.of(context).pop(true);
     } on TimeoutException {
@@ -962,6 +1077,193 @@ class _JustifySheetState extends ConsumerState<_JustifySheet> {
     } finally {
       if (mounted) setState(() => _saving = false);
     }
+  }
+
+  Widget _evidenceSection() {
+    final evidence = _evidence;
+    final busy = _saving || _processingEvidence;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text(
+          'Evidencia adjunta (opcional)',
+          style: TextStyle(fontWeight: FontWeight.w800, color: AppColors.navy),
+        ),
+        const SizedBox(height: 8),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: _soft,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: const Color(0xFFD6E0F0)),
+          ),
+          child: Column(
+            children: [
+              if (_processingEvidence) ...[
+                const Padding(
+                  padding: EdgeInsets.all(20),
+                  child: CircularProgressIndicator(color: _teal),
+                ),
+                const Text(
+                  'Procesando imagen...',
+                  style: TextStyle(
+                    color: AppColors.navy,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ] else if (evidence != null) ...[
+                GestureDetector(
+                  onTap: busy ? null : _previewEvidence,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: SizedBox(
+                      height: 180,
+                      width: double.infinity,
+                      child: Image.memory(evidence.bytes, fit: BoxFit.contain),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    const Icon(Icons.check_circle, color: _teal, size: 22),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            evidence.fileName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.navy,
+                            ),
+                          ),
+                          Text(
+                            evidence.formattedSize,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AppColors.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Eliminar imagen',
+                      onPressed: busy ? null : _removeEvidence,
+                      icon: const Icon(Icons.delete_outline, color: _red),
+                    ),
+                  ],
+                ),
+                TextButton.icon(
+                  onPressed: busy ? null : _previewEvidence,
+                  icon: const Icon(Icons.zoom_in),
+                  label: const Text('Ver imagen completa'),
+                  style: TextButton.styleFrom(foregroundColor: _teal),
+                ),
+              ] else ...[
+                const SizedBox(height: 8),
+                const Icon(
+                  Icons.add_photo_alternate_outlined,
+                  size: 44,
+                  color: AppColors.navy,
+                ),
+                const SizedBox(height: 10),
+                const Text(
+                  'Adjunta una imagen del comprobante',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.navy,
+                  ),
+                ),
+                const SizedBox(height: 5),
+                const Text(
+                  'JPG, JPEG o PNG · Máximo 5 MB',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12, color: AppColors.textMuted),
+                ),
+                const SizedBox(height: 8),
+              ],
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  if (!kIsWeb) ...[
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: busy
+                            ? null
+                            : () => _pickEvidence(ImageSource.camera),
+                        icon: const Icon(Icons.camera_alt_outlined, size: 19),
+                        label: const Text('Cámara'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppColors.navy,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                  ],
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: busy
+                          ? null
+                          : () => _pickEvidence(ImageSource.gallery),
+                      icon: const Icon(Icons.photo_library_outlined, size: 19),
+                      label: Text(
+                        evidence == null
+                            ? (kIsWeb ? 'Elegir imagen' : 'Galería')
+                            : 'Cambiar',
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppColors.navy,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        const Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(Icons.lock_outline, size: 16, color: AppColors.textMuted),
+            SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                'Adjunta únicamente la información necesaria '
+                'para justificar tu ausencia.',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  height: 1.4,
+                  color: AppColors.textMuted,
+                ),
+              ),
+            ),
+          ],
+        ),
+        if (_evidenceError != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            _evidenceError!,
+            style: const TextStyle(color: _red, fontSize: 12.5),
+          ),
+        ],
+      ],
+    );
   }
 
   @override
@@ -1102,13 +1404,16 @@ class _JustifySheetState extends ConsumerState<_JustifySheet> {
                 ),
                 const SizedBox(height: 4),
                 const Text(
-                  'Entrega el comprobante al docente. Aquí solo se registra su número.',
+                  'Puedes indicar el número del comprobante '
+                  'y adjuntar una fotografía como evidencia.',
                   style: TextStyle(
                     fontSize: 12,
                     height: 1.35,
                     color: AppColors.textMuted,
                   ),
                 ),
+                const SizedBox(height: 18),
+                _evidenceSection(),
                 if (_error != null) ...[
                   const SizedBox(height: 10),
                   Text(
@@ -1122,7 +1427,7 @@ class _JustifySheetState extends ConsumerState<_JustifySheet> {
                       ? 'Volver a enviar'
                       : 'Enviar solicitud',
                   icon: Icons.send,
-                  loading: _saving,
+                  loading: _saving || _processingEvidence,
                   onPressed: _submit,
                 ),
               ],

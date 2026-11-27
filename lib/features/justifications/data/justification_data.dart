@@ -5,6 +5,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'justification_evidence_service.dart';
+
 import '../../student/data/student_courses_data.dart';
 
 /// Horas después de terminar la clase para pedir la justificación.
@@ -81,6 +83,7 @@ class JustificationInfo {
     this.createdAt,
     this.decidedAt,
     this.decisionNote = '',
+    this.hasEvidence = false,
   });
 
   final String id;
@@ -100,6 +103,7 @@ class JustificationInfo {
   final DateTime? createdAt;
   final DateTime? decidedAt;
   final String decisionNote;
+  final bool hasEvidence;
 
   String get code => justificationCode(id);
 
@@ -125,6 +129,7 @@ class JustificationInfo {
       createdAt: (d['createdAt'] as Timestamp?)?.toDate(),
       decidedAt: (d['decidedAt'] as Timestamp?)?.toDate(),
       decisionNote: d['decisionNote'] as String? ?? '',
+      hasEvidence: d['hasEvidence'] == true,
     );
   }
 }
@@ -139,6 +144,10 @@ class JustificationRepository {
 
   CollectionReference<Map<String, dynamic>> get _col =>
       _db.collection('justifications');
+
+  DocumentReference<Map<String, dynamic>> _evidenceRef(String justificationId) {
+    return _col.doc(justificationId).collection('evidence').doc('attachment');
+  }
 
   List<JustificationInfo> _sorted(List<JustificationInfo> list) => list
     ..sort(
@@ -181,34 +190,118 @@ class JustificationRepository {
     required String description,
     String reference = '',
     bool replace = false,
+    JustificationEvidence? evidence,
   }) async {
     final user = _auth.currentUser;
-    if (user == null) throw StateError('Sin sesión');
+
+    if (user == null) {
+      throw StateError('Sin sesión');
+    }
+
+    if (evidence != null) {
+      if (evidence.bytes.isEmpty ||
+          evidence.sizeBytes >
+              JustificationEvidenceService.maxCompressedBytes) {
+        throw FormatException('La imagen adjunta no tiene un tamaño válido.');
+      }
+    }
 
     final ref = _col.doc('${sessionId}_${user.uid}');
-    if (replace) await ref.delete().timeout(_wait);
+    final evidenceRef = _evidenceRef(ref.id);
 
-    await ref
-        .set({
-          'courseId': courseId,
-          'courseName': courseName,
-          'sessionId': sessionId,
-          'sessionNumber': sessionNumber,
-          'sessionDate': Timestamp.fromDate(sessionDate),
-          'studentId': user.uid,
-          'studentName': studentName,
-          'studentCode': studentCode,
-          'teacherId': teacherId,
-          'category': category.name,
-          'description': description.trim(),
-          'reference': reference.trim(),
-          'status': 'pending',
-          'createdAt': FieldValue.serverTimestamp(),
-        })
-        .timeout(_wait);
+    final batch = _db.batch();
+
+    // Guardar la solicitud.
+    batch.set(ref, {
+      'courseId': courseId,
+      'courseName': courseName,
+      'sessionId': sessionId,
+      'sessionNumber': sessionNumber,
+      'sessionDate': Timestamp.fromDate(sessionDate),
+      'studentId': user.uid,
+      'studentName': studentName,
+      'studentCode': studentCode,
+      'teacherId': teacherId,
+      'category': category.name,
+      'description': description.trim(),
+      'reference': reference.trim(),
+      'status': 'pending',
+      'hasEvidence': evidence != null,
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+
+    // Guardar la imagen en un documento independiente.
+    if (evidence != null) {
+      batch.set(evidenceRef, {
+        'bytes': Blob(evidence.bytes),
+        'fileName': evidence.fileName,
+        'mimeType': evidence.mimeType,
+        'sizeBytes': evidence.sizeBytes,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+    } else if (replace) {
+      // Eliminar la evidencia anterior si se reenvía
+      // la solicitud sin una nueva imagen.
+      batch.delete(evidenceRef);
+    }
+
+    // Guardar todos los cambios de manera atómica.
+    await batch.commit().timeout(_wait);
   }
 
-  Future<void> withdraw(String id) => _col.doc(id).delete().timeout(_wait);
+  Future<JustificationEvidence?> fetchEvidence(String justificationId) async {
+    final user = _auth.currentUser;
+
+    if (user == null) {
+      throw StateError('Sin sesión');
+    }
+
+    final snapshot = await _evidenceRef(justificationId)
+        .get(const GetOptions(source: Source.server))
+        .timeout(_wait);
+
+    if (!snapshot.exists) {
+      return null;
+    }
+
+    final data = snapshot.data();
+
+    if (data == null) {
+      return null;
+    }
+
+    final blob = data['bytes'];
+
+    if (blob is! Blob) {
+      throw FormatException('La evidencia almacenada no es válida.');
+    }
+
+    if (blob.bytes.isEmpty ||
+        blob.bytes.lengthInBytes >
+            JustificationEvidenceService.maxCompressedBytes) {
+      throw FormatException('El tamaño de la evidencia no es válido.');
+    }
+
+    return JustificationEvidence(
+      bytes: blob.bytes,
+      fileName: data['fileName'] as String? ?? 'comprobante.jpg',
+    );
+  }
+
+  Future<void> withdraw(String id) async {
+    final user = _auth.currentUser;
+
+    if (user == null) {
+      throw StateError('Sin sesión');
+    }
+
+    final batch = _db.batch();
+
+    batch.delete(_evidenceRef(id));
+    batch.delete(_col.doc(id));
+
+    await batch.commit().timeout(_wait);
+  }
 
   /// El docente aprueba o rechaza.
   Future<void> decide(String id, {required bool approve, String note = ''}) {

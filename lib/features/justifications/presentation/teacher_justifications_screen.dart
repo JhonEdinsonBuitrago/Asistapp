@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/utils/name_utils.dart';
 import '../data/justification_data.dart';
+import '../data/justification_evidence_service.dart';
 
 const _teal = Color(0xFF066A5C);
 const _mint = Color(0xFFD7F5EA);
@@ -58,6 +59,170 @@ class _TeacherJustificationsScreenState
     2 => j.status == JustificationStatus.rejected,
     _ => true,
   };
+
+  Future<void> _viewEvidence(JustificationInfo j) async {
+    final repository = ref.read(justificationRepositoryProvider);
+
+    final evidenceFuture = repository.fetchEvidence(j.id);
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => Dialog.fullscreen(
+        backgroundColor: const Color(0xFF111827),
+        child: SafeArea(
+          child: FutureBuilder<JustificationEvidence?>(
+            future: evidenceFuture,
+            builder: (context, snapshot) {
+              final evidence = snapshot.data;
+
+              return Column(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(4, 8, 16, 12),
+                    color: AppColors.navy,
+                    child: Row(
+                      children: [
+                        IconButton(
+                          onPressed: () => Navigator.of(dialogContext).pop(),
+                          icon: const Icon(
+                            Icons.arrow_back,
+                            color: Colors.white,
+                          ),
+                        ),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Comprobante adjunto',
+                                style: TextStyle(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w800,
+                                  color: Colors.white,
+                                ),
+                              ),
+                              Text(
+                                j.studentName,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: Colors.white70,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  Expanded(
+                    child: snapshot.connectionState == ConnectionState.waiting
+                        ? const Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                CircularProgressIndicator(color: Colors.white),
+                                SizedBox(height: 16),
+                                Text(
+                                  'Cargando comprobante...',
+                                  style: TextStyle(color: Colors.white70),
+                                ),
+                              ],
+                            ),
+                          )
+                        : snapshot.hasError
+                        ? const Center(
+                            child: Padding(
+                              padding: EdgeInsets.all(24),
+                              child: Text(
+                                'No se pudo cargar el comprobante. '
+                                'Revisa tu conexión o tus permisos.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(color: Colors.white),
+                              ),
+                            ),
+                          )
+                        : evidence == null
+                        ? const Center(
+                            child: Text(
+                              'El comprobante no está disponible.',
+                              style: TextStyle(color: Colors.white),
+                            ),
+                          )
+                        : InteractiveViewer(
+                            minScale: 1,
+                            maxScale: 6,
+                            child: Center(
+                              child: Image.memory(
+                                evidence.bytes,
+                                fit: BoxFit.contain,
+                                errorBuilder: (_, __, ___) => const Text(
+                                  'No se pudo visualizar la imagen.',
+                                  style: TextStyle(color: Colors.white),
+                                ),
+                              ),
+                            ),
+                          ),
+                  ),
+
+                  if (evidence != null)
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(16),
+                      color: AppColors.navy,
+                      child: Column(
+                        children: [
+                          Text(
+                            evidence.fileName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            evidence.formattedSize,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: Colors.white70,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          const Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                Icons.zoom_in,
+                                size: 19,
+                                color: Colors.white70,
+                              ),
+                              SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  'Amplía la imagen para revisar los detalles.',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.white70,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
 
   Future<void> _decide(JustificationInfo j, bool approve) async {
     final note = await showDialog<String>(
@@ -320,6 +485,7 @@ class _TeacherJustificationsScreenState
                 j: j,
                 onApprove: () => _decide(j, true),
                 onReject: () => _decide(j, false),
+                onViewEvidence: () => _viewEvidence(j),
               ),
             ),
         ],
@@ -336,11 +502,13 @@ class _RequestCard extends StatelessWidget {
     required this.j,
     required this.onApprove,
     required this.onReject,
+    required this.onViewEvidence,
   });
 
   final JustificationInfo j;
   final VoidCallback onApprove;
   final VoidCallback onReject;
+  final VoidCallback onViewEvidence;
 
   @override
   Widget build(BuildContext context) {
@@ -524,6 +692,71 @@ class _RequestCard extends StatelessWidget {
                           ),
                         ),
                       ],
+                    ),
+                  ],
+                  if (j.hasEvidence) ...[
+                    const SizedBox(height: 12),
+                    Material(
+                      color: _soft,
+                      borderRadius: BorderRadius.circular(14),
+                      child: InkWell(
+                        onTap: onViewEvidence,
+                        borderRadius: BorderRadius.circular(14),
+                        child: Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: const Color(0xFFD6E0F0)),
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 44,
+                                height: 44,
+                                decoration: BoxDecoration(
+                                  color: _blueBg,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: const Icon(
+                                  Icons.image_outlined,
+                                  color: AppColors.navy,
+                                  size: 25,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              const Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Comprobante adjunto',
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: AppColors.navy,
+                                      ),
+                                    ),
+                                    SizedBox(height: 4),
+                                    Text(
+                                      'Toca para visualizar la evidencia',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: AppColors.textMuted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              const Icon(
+                                Icons.visibility_outlined,
+                                color: _teal,
+                                size: 23,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     ),
                   ],
                   const SizedBox(height: 12),
