@@ -9,6 +9,7 @@ import '../data/student_courses_data.dart';
 import '../data/student_profile_data.dart';
 import 'widgets/student_widgets.dart';
 import '../../justifications/data/justification_data.dart';
+import 'student_calendar_screen.dart';
 
 /// Si el estudiante aún no tiene cursos reales, se muestran los de ejemplo
 /// (con un aviso). Ponlo en false para ver solo datos reales.
@@ -31,10 +32,10 @@ class StudentHomeTab extends ConsumerStatefulWidget {
 class _StudentHomeTabState extends ConsumerState<StudentHomeTab> {
   int _filter = 0; // 0 = todos, 1 = en riesgo
 
-  void _soon(String text) {
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text('$text (próximamente)')));
+  void _openCalendar() {
+    Navigator.of(context, rootNavigator: true).push(
+      MaterialPageRoute<void>(builder: (_) => const StudentCalendarScreen()),
+    );
   }
 
   Future<void> _refresh() async {
@@ -140,7 +141,7 @@ class _StudentHomeTabState extends ConsumerState<StudentHomeTab> {
       name: firstNameOf(fullName),
       initials: initialsOf(fullName),
       program: 'Aún no estás matriculado en ningún curso',
-      onCalendar: () => _soon('Calendario académico'),
+      onCalendar: _openCalendar,
     ),
     const SizedBox(height: 40),
     const Icon(Icons.menu_book_outlined, size: 56, color: AppColors.textMuted),
@@ -188,7 +189,7 @@ class _StudentHomeTabState extends ConsumerState<StudentHomeTab> {
         name: firstNameOf(fullName),
         initials: initialsOf(fullName),
         program: subtitle,
-        onCalendar: () => _soon('Calendario académico'),
+        onCalendar: _openCalendar,
       ),
       const SizedBox(height: 18),
       _RealSummaryCard(overview: ov, onScan: () => _pickCourseToScan(ov)),
