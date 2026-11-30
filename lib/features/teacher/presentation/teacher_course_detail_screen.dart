@@ -12,8 +12,9 @@ import '../data/teacher_course_detail_data.dart';
 import '../data/course_stats_data.dart';
 import '../../attendance/data/attendance_repository.dart';
 import '../../justifications/data/justification_data.dart';
-import '../data/enrollment_repository.dart';
+//import '../data/enrollment_repository.dart';
 import '../data/pending_enrollment_repository.dart';
+import '../data/course_report_service.dart';
 
 const _teal = Color(0xFF066A5C);
 //const _mint = Color(0xFFD7F5EA);
@@ -60,6 +61,7 @@ class _TeacherCourseDetailScreenState
   String _q = '';
   int _filter = 0; // 0 todos, 1 al día, 2 regular, 3 en riesgo
   _Sort _sort = _Sort.original;
+  bool _exporting = false;
 
   @override
   void dispose() {
@@ -73,7 +75,62 @@ class _TeacherCourseDetailScreenState
       ..showSnackBar(SnackBar(content: Text(text)));
   }
 
-  void _soon(String text) => _snack('$text (próximamente)');
+  Future<void> _exportReport(CourseDetailVm vm) async {
+    if (_exporting) return;
+
+    final enrolled = ref.read(enrolledStudentsProvider(widget.courseId));
+
+    final sessions = ref.read(courseAttendanceProvider(widget.courseId));
+
+    final justifications = ref.read(teacherJustificationsProvider);
+
+    if (enrolled.isLoading ||
+        sessions.isLoading ||
+        justifications.isLoading ||
+        enrolled.hasError ||
+        sessions.hasError ||
+        justifications.hasError ||
+        !enrolled.hasValue ||
+        !sessions.hasValue ||
+        !justifications.hasValue) {
+      _snack('Los datos del curso aún no están disponibles.');
+      return;
+    }
+
+    if (vm.students.isEmpty) {
+      _snack('No hay estudiantes para exportar.');
+      return;
+    }
+
+    setState(() => _exporting = true);
+
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+
+      final saved = await const CourseReportService().export(
+        course: vm,
+        teacherName: displayNameOf(user?.displayName, user?.email),
+      );
+
+      if (!mounted) return;
+
+      if (saved) {
+        _snack('Reporte Excel generado correctamente.');
+      } else {
+        _snack('Exportación cancelada.');
+      }
+    } catch (error) {
+      debugPrint('Error exportando reporte: $error');
+
+      if (mounted) {
+        _snack('No se pudo exportar el reporte.');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _exporting = false);
+      }
+    }
+  }
 
   void _back() {
     if (context.canPop()) {
@@ -353,10 +410,20 @@ class _TeacherCourseDetailScreenState
                         ),
                       const SizedBox(height: 10),
                       FilledButton.icon(
-                        onPressed: () => _soon('Exportación del reporte'),
-                        icon: const Icon(Icons.download_outlined, size: 20),
-                        label: const Text(
-                          'Exportar Reporte Oficial (Excel / PDF)',
+                        onPressed: _exporting ? null : () => _exportReport(vm),
+                        icon: _exporting
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.download_outlined, size: 20),
+                        label: Text(
+                          _exporting
+                              ? 'Generando reporte...'
+                              : 'Exportar reporte de asistencia (Excel)',
                         ),
                         style: FilledButton.styleFrom(
                           backgroundColor: _blueBg,

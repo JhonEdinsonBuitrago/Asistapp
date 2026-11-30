@@ -30,12 +30,20 @@ class RosterStudent {
     this.noData = false,
     this.justifiedAbsences = 0,
     this.pendingRecords = 0,
+    this.heldSessions = 0,
+    this.attendedSessions = 0,
   });
 
   final String id;
   final String name;
   final String code;
   final int absences;
+
+  /// Sesiones computables desde la matriculación.
+  final int heldSessions;
+
+  /// Asistencias confirmadas.
+  final int attendedSessions;
 
   /// Inasistencias justificadas y aprobadas.
   final int justifiedAbsences;
@@ -199,6 +207,7 @@ RosterStudent rosterFromEnrolled(
         studentId: e.id,
         sessions: sessions,
         justifications: justifications,
+        enrolledAt: e.enrolledAt,
       );
 
   return RosterStudent(
@@ -206,6 +215,8 @@ RosterStudent rosterFromEnrolled(
     name: e.name,
     code: e.code,
     absences: result.unjustified,
+    heldSessions: result.held,
+    attendedSessions: result.attended,
     justifiedAbsences: result.justified,
     pendingRecords: result.pending,
     attendance: result.attendancePercent.round(),
