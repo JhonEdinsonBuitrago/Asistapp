@@ -62,6 +62,7 @@ String _statusText(ClassStatus s) => switch (s) {
   ClassStatus.review => 'En revisión',
   ClassStatus.pending => 'Por validar',
   ClassStatus.rejected => 'No validada',
+  ClassStatus.notEnrolled => 'No matriculado',
 };
 
 String _methodText(ClassRecord r) {
@@ -165,7 +166,9 @@ class StudentAttendanceDetailScreen extends ConsumerStatefulWidget {
 
 class _StudentAttendanceDetailScreenState
     extends ConsumerState<StudentAttendanceDetailScreen> {
-  int _filter = 0; // 0 todas, 1 presentes, 2 faltas, 3 justificadas
+  // 0 todas, 1 presentes, 2 faltas,
+  // 3 justificadas, 4 no matriculado.
+  int _filter = 0;
 
   void _snack(String text) {
     ScaffoldMessenger.of(context)
@@ -193,6 +196,8 @@ class _StudentAttendanceDetailScreenState
               r.status == ClassStatus.rejected;
         case 3:
           return r.status == ClassStatus.justified;
+        case 4:
+          return r.status == ClassStatus.notEnrolled;
         default:
           return true;
       }
@@ -790,6 +795,69 @@ class _StudentAttendanceDetailScreenState
         _StudentCard(vm: vm),
         const SizedBox(height: 14),
         _BalanceCard(vm: vm),
+
+        if (vm.previousSessions > 0) ...[
+          const SizedBox(height: 12),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFFE8EFF9),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: const Color(0xFFD3E2F7)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.info_outline, color: AppColors.navy, size: 20),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Matriculación posterior al inicio del curso',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.navy,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                _EnrollmentInfoRow(
+                  label: 'Total de sesiones dictadas',
+                  value: vm.courseHeld,
+                ),
+                const SizedBox(height: 8),
+                _EnrollmentInfoRow(
+                  label: 'Anteriores a la matrícula',
+                  value: vm.previousSessions,
+                ),
+                const SizedBox(height: 8),
+                _EnrollmentInfoRow(
+                  label: 'Sesiones computables',
+                  value: vm.held,
+                ),
+                const SizedBox(height: 10),
+                const Divider(color: Color(0xFFD3E2F7), height: 1),
+                const SizedBox(height: 10),
+                const Text(
+                  'Las sesiones anteriores a la matriculación '
+                  'no afectan las asistencias, inasistencias '
+                  'ni el nivel de riesgo del estudiante.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.4,
+                    color: AppColors.textMuted,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+
         const SizedBox(height: 12),
         Row(
           children: [
@@ -833,7 +901,7 @@ class _StudentAttendanceDetailScreenState
               ),
             ),
             Text(
-              '${vm.held} ${vm.held == 1 ? 'registro' : 'registros'}',
+              '${vm.courseHeld} ${vm.courseHeld == 1 ? 'registro' : 'registros'}',
               style: const TextStyle(
                 fontSize: 12.5,
                 fontWeight: FontWeight.w700,
@@ -847,13 +915,20 @@ class _StudentAttendanceDetailScreenState
           scrollDirection: Axis.horizontal,
           child: Row(
             children: [
-              filterChip(0, 'Todas', vm.held),
+              filterChip(0, 'Todas', vm.courseHeld),
               const SizedBox(width: 8),
               filterChip(1, 'Presentes', presentCount, dot: _teal),
               const SizedBox(width: 8),
               filterChip(2, 'Faltas', absentCount, dot: _red),
               const SizedBox(width: 8),
               filterChip(3, 'Justificadas', justifiedCount, dot: _amber),
+              const SizedBox(width: 8),
+              filterChip(
+                4,
+                'No matriculado',
+                vm.previousSessions,
+                dot: const Color(0xFF94A3B8),
+              ),
             ],
           ),
         ),
@@ -1244,7 +1319,7 @@ class _BalanceCard extends StatelessWidget {
                   borderRadius: BorderRadius.all(Radius.circular(12)),
                 ),
                 child: Text(
-                  '${vm.held} Sesiones dictadas',
+                  '${vm.courseHeld} Sesiones dictadas',
                   style: const TextStyle(
                     fontSize: 11.5,
                     fontWeight: FontWeight.w800,
@@ -1645,6 +1720,16 @@ class _ActionTile extends StatelessWidget {
 })
 _classStyle(ClassRecord r) {
   switch (r.status) {
+    case ClassStatus.notEnrolled:
+      return (
+        accent: const Color(0xFF94A3B8),
+        label: const Color(0xFF64748B),
+        pillBg: const Color(0xFFE5E7EB),
+        pillFg: const Color(0xFF64748B),
+        noteColor: AppColors.textMuted,
+        pill: 'No matriculado',
+        pillIcon: Icons.person_off_outlined,
+      );
     case ClassStatus.present:
       final icon = r.offline
           ? Icons.cloud_done_outlined
@@ -1792,7 +1877,7 @@ class _ClassCard extends StatelessWidget {
                             color: AppColors.navy,
                           ),
                         )
-                      else
+                      else if (r.status != ClassStatus.notEnrolled)
                         PopupMenuButton<String>(
                           tooltip: 'Más opciones',
                           icon: const Icon(
@@ -1941,6 +2026,36 @@ class _ClassCard extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _EnrollmentInfoRow extends StatelessWidget {
+  const _EnrollmentInfoRow({required this.label, required this.value});
+
+  final String label;
+  final int value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            label,
+            style: const TextStyle(fontSize: 12.5, color: AppColors.textMuted),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Text(
+          '$value',
+          style: const TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w800,
+            color: AppColors.navy,
+          ),
+        ),
+      ],
     );
   }
 }

@@ -8,6 +8,7 @@ import '../../justifications/presentation/student_justifications_screen.dart'
     show showJustifySheet;
 import '../data/student_courses_data.dart';
 import 'real_course_detail_screen.dart' show CourseLimitBox;
+import 'widgets/enrollment_info_card.dart';
 
 const _teal = Color(0xFF066A5C);
 const _red = Color(0xFFD92D20);
@@ -340,6 +341,12 @@ class _RealHistoryScreenState extends ConsumerState<RealHistoryScreen> {
             const SizedBox(height: 14),
             CourseLimitBox(attendance: a),
           ],
+
+          if (a.previousSessions > 0) ...[
+            const SizedBox(height: 14),
+            EnrollmentInfoCard(a: a),
+          ],
+
           const SizedBox(height: 18),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,

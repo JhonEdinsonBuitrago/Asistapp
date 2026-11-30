@@ -14,6 +14,7 @@ import '../../teacher/data/course_repository.dart' show modalityTitle;
 import '../data/student_courses_data.dart';
 import '../../../core/widgets/detail_option_tile.dart';
 import '../../justifications/data/justification_data.dart';
+import 'widgets/enrollment_info_card.dart';
 
 const _teal = Color(0xFF066A5C);
 const _mint = Color(0xFFD7F5EA);
@@ -236,6 +237,12 @@ class RealCourseDetailScreen extends ConsumerWidget {
           ],
           const SizedBox(height: 16),
           _BalanceCard(a: a),
+
+          if (a.previousSessions > 0) ...[
+            const SizedBox(height: 12),
+            EnrollmentInfoCard(a: a),
+          ],
+
           const SizedBox(height: 16),
           _ActiveSessionCard(
             courseId: c.id,

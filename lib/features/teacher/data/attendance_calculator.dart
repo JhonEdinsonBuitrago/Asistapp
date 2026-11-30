@@ -1,6 +1,15 @@
 import '../../attendance/data/attendance_repository.dart';
 import '../../justifications/data/justification_data.dart';
 
+/// Determina si una sesión corresponde al período
+/// de matriculación del estudiante.
+bool isSessionComputable({
+  required DateTime endsAt,
+  required DateTime? enrolledAt,
+}) {
+  return enrolledAt == null || endsAt.isAfter(enrolledAt);
+}
+
 /// Resultado individual de asistencia de un estudiante.
 class StudentAttendanceSummary {
   const StudentAttendanceSummary({
@@ -62,8 +71,12 @@ StudentAttendanceSummary calculateStudentAttendance({
   required String studentId,
   required List<SessionAttendance> sessions,
   required List<JustificationInfo> justifications,
+  DateTime? enrolledAt,
 }) {
-  final closedSessions = sessions.where((s) => s.isClosed).toList();
+  final closedSessions = sessions.where((s) {
+    return s.isClosed &&
+        isSessionComputable(endsAt: s.endsAt, enrolledAt: enrolledAt);
+  }).toList();
 
   // Justificaciones aprobadas de este estudiante.
   final approvedSessionIds = justifications
@@ -133,8 +146,10 @@ class CourseAttendanceSummary {
   final int held;
   final List<StudentAttendanceSummary> students;
 
-  /// Total de registros posibles.
-  int get marks => students.length * held;
+  /// Total de registros computables según
+  /// la matriculación de cada estudiante.
+  int get marks =>
+      students.fold<int>(0, (total, student) => total + student.held);
 
   int get attended => students.fold<int>(0, (total, s) => total + s.attended);
 
@@ -157,11 +172,14 @@ class CourseAttendanceSummary {
 
 /// Calcula el resumen general a partir de los resultados
 /// individuales de todos los estudiantes matriculados.
+/// Calcula el resumen general a partir de los resultados
+/// individuales de todos los estudiantes matriculados.
 CourseAttendanceSummary calculateCourseAttendance({
   required String courseId,
   required Iterable<String> studentIds,
   required List<SessionAttendance> sessions,
   required List<JustificationInfo> justifications,
+  required Map<String, DateTime?> enrollmentDates,
 }) {
   final closedSessions = sessions.where((s) => s.isClosed).toList();
 
@@ -173,6 +191,7 @@ CourseAttendanceSummary calculateCourseAttendance({
           studentId: studentId,
           sessions: closedSessions,
           justifications: justifications,
+          enrolledAt: enrollmentDates[studentId],
         ),
       )
       .toList();

@@ -7,7 +7,15 @@ import 'course_stats_data.dart';
 import 'enrollment_repository.dart';
 import '../../justifications/data/justification_data.dart';
 
-enum ClassStatus { present, justified, absent, review, pending, rejected }
+enum ClassStatus {
+  present,
+  justified,
+  absent,
+  review,
+  pending,
+  rejected,
+  notEnrolled,
+}
 
 enum ClassMethod { qr, manual }
 
@@ -92,7 +100,15 @@ class StudentDetailVm {
   final List<ClassRecord> records;
   final bool isSample;
 
-  int get held => records.length;
+  /// Total de sesiones finalizadas del curso.
+  int get courseHeld => records.length;
+
+  /// Sesiones anteriores a la matriculación.
+  int get previousSessions =>
+      records.where((r) => r.status == ClassStatus.notEnrolled).length;
+
+  /// Sesiones computables para el estudiante.
+  int get held => courseHeld - previousSessions;
   int get present =>
       records.where((r) => r.status == ClassStatus.present).length;
   int get justified =>
@@ -191,6 +207,20 @@ StudentDetailVm buildRealStudentDetail({
       note: note,
       justification: justification,
     );
+
+    // Las sesiones finalizadas antes de la matriculación
+    // son informativas y no generan inasistencias.
+    final enrolledAt = student.enrolledAt;
+
+    if (enrolledAt != null && !end.isAfter(enrolledAt)) {
+      records.add(
+        make(
+          ClassStatus.notEnrolled,
+          note: 'Sesión anterior a la matriculación. No computable.',
+        ),
+      );
+      continue;
+    }
 
     final j = justifications[s.id];
 

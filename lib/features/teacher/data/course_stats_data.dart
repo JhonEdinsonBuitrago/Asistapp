@@ -173,13 +173,38 @@ class CourseStatsVm {
 // ---------------------------------------------------------------------------
 // DATOS REALES (cursos creados por el docente)
 // ---------------------------------------------------------------------------
-double? _weekRate(List<SessionAttendance> list, Set<String> ids) {
-  if (list.isEmpty || ids.isEmpty) return null;
-  var present = 0;
-  for (final s in list) {
-    present += s.presentIds.where(ids.contains).length;
+double? _weekRate(
+  List<SessionAttendance> list,
+  Map<String, DateTime?> enrollmentDates,
+) {
+  if (list.isEmpty || enrollmentDates.isEmpty) {
+    return null;
   }
-  return present * 100 / (ids.length * list.length);
+
+  var present = 0;
+  var possible = 0;
+
+  for (final session in list) {
+    for (final entry in enrollmentDates.entries) {
+      final studentId = entry.key;
+      final enrolledAt = entry.value;
+
+      if (!isSessionComputable(
+        endsAt: session.endsAt,
+        enrolledAt: enrolledAt,
+      )) {
+        continue;
+      }
+
+      possible++;
+
+      if (session.presentIds.contains(studentId)) {
+        present++;
+      }
+    }
+  }
+
+  return possible == 0 ? null : present * 100 / possible;
 }
 
 CourseStatsVm buildRealStats({
@@ -192,12 +217,18 @@ CourseStatsVm buildRealStats({
   // Solamente se contabilizan las sesiones finalizadas.
   final closedSessions = sessions.where((s) => s.isClosed).toList();
 
+  // Fecha de matriculación de cada estudiante.
+  final enrollmentDates = <String, DateTime?>{
+    for (final student in enrolled) student.id: student.enrolledAt,
+  };
+
   // Utilizamos la misma calculadora del detalle del curso.
   final summary = calculateCourseAttendance(
     courseId: course.id,
     studentIds: enrolled.map((e) => e.id),
     sessions: closedSessions,
     justifications: justifications,
+    enrollmentDates: enrollmentDates,
   );
 
   final held = summary.held;
@@ -207,7 +238,6 @@ CourseStatsVm buildRealStats({
 
   // Máximo de faltas permitidas.
   final maxAbsences = course.effectiveMaxAbsences(held);
-  final ids = {for (final e in enrolled) e.id};
 
   final summariesByStudent = {for (final s in summary.students) s.studentId: s};
 
@@ -217,12 +247,21 @@ CourseStatsVm buildRealStats({
     final result = summariesByStudent[e.id]!;
 
     // Solicitudes de justificación pendientes de aprobación.
+    final computableSessionIds = closedSessions
+        .where(
+          (s) =>
+              isSessionComputable(endsAt: s.endsAt, enrolledAt: e.enrolledAt),
+        )
+        .map((s) => s.sessionId)
+        .toSet();
+
     final pendingJustifications = justifications
         .where(
           (j) =>
               j.courseId == course.id &&
               j.studentId == e.id &&
-              j.status == JustificationStatus.pending,
+              j.status == JustificationStatus.pending &&
+              computableSessionIds.contains(j.sessionId),
         )
         .length;
 
@@ -235,7 +274,7 @@ CourseStatsVm buildRealStats({
         justifiedAbsences: result.justified,
         pendingRecords: result.pending,
         attended: result.attended,
-        held: held,
+        held: result.held,
         totalSessions: effectiveTotal,
         maxAbsences: maxAbsences,
         pendingJustifications: pendingJustifications,
@@ -267,7 +306,7 @@ CourseStatsVm buildRealStats({
       for (var w = startWeek; w <= current; w++)
         _weekRate(
           closedSessions.where((s) => weekOf(s.startsAt) == w).toList(),
-          ids,
+          enrollmentDates,
         ),
     ];
   }

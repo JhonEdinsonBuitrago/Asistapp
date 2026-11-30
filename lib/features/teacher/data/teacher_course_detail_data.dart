@@ -224,6 +224,9 @@ CourseDetailVm courseDetailFromCreated(
     studentIds: enrolled.map((e) => e.id),
     sessions: sessions,
     justifications: justifications,
+    enrollmentDates: {
+      for (final student in enrolled) student.id: student.enrolledAt,
+    },
   );
 
   final summariesByStudent = {

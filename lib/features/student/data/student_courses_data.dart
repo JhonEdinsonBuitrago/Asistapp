@@ -64,12 +64,25 @@ class ClassEntry {
 }
 
 class CourseAttendance {
-  const CourseAttendance({required this.course, required this.entries});
+  const CourseAttendance({
+    required this.course,
+    required this.entries,
+    this.previousSessions = 0,
+  });
 
   final EnrolledCourse course;
 
   /// De la sesión más antigua a la más reciente.
   final List<ClassEntry> entries;
+
+  /// Sesiones realizadas antes de la matriculación.
+  final int previousSessions;
+
+  /// Sesiones finalizadas desde la matriculación.
+  int get computableSessions => entries.where((e) => e.session.hasEnded).length;
+
+  /// Total de sesiones finalizadas del curso.
+  int get courseHeld => computableSessions + previousSessions;
 
   int _count(EntryKind k) => entries.where((e) => e.kind == k).length;
 
@@ -81,9 +94,9 @@ class CourseAttendance {
 
   int get inProcess => _count(EntryKind.processing) + _count(EntryKind.review);
 
-  /// Clases que ya cuentan (asistidas + faltas).
-  /// Clases contabilizadas, incluyendo las justificadas.
-  int get held => present + absent + justified;
+  /// Sesiones finalizadas computables desde la matriculación,
+  /// incluyendo aquellas pendientes de validación o revisión.
+  int get held => computableSessions;
 
   /// Total de inasistencias, justificadas e injustificadas.
   int get totalAbsences => absent + justified;
@@ -348,7 +361,19 @@ class StudentCoursesRepository {
         );
       }
 
-      controller.add(CourseAttendance(course: course, entries: entries));
+      final previousSessions = since == null
+          ? 0
+          : all.where((session) {
+              return session.hasEnded && !session.endsAt.isAfter(since);
+            }).length;
+
+      controller.add(
+        CourseAttendance(
+          course: course,
+          entries: entries,
+          previousSessions: previousSessions,
+        ),
+      );
     }
 
     controller = StreamController<CourseAttendance>(
@@ -502,7 +527,17 @@ class StudentCoursesRepository {
       );
     }
 
-    return CourseAttendance(course: course, entries: entries);
+    final previousSessions = since == null
+        ? 0
+        : all.where((session) {
+            return session.hasEnded && !session.endsAt.isAfter(since);
+          }).length;
+
+    return CourseAttendance(
+      course: course,
+      entries: entries,
+      previousSessions: previousSessions,
+    );
   }
 }
 
@@ -647,6 +682,7 @@ final studentCourseAttendanceProvider = StreamProvider.autoDispose
         return CourseAttendance(
           course: attendance.course,
           entries: updatedEntries,
+          previousSessions: attendance.previousSessions,
         );
       });
     });
